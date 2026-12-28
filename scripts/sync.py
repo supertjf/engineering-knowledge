@@ -1,4 +1,5 @@
 import argparse
+import atexit
 import base64
 import getpass
 import http.client
@@ -12,6 +13,7 @@ import webbrowser
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 from urllib.parse import urlencode, urlsplit
 
 sys.dont_write_bytecode = True
@@ -20,6 +22,8 @@ from handbook import DEFAULT, SKILL, absolute, document, encode, load, read, req
 LIMIT = 10 * 1024 * 1024
 CLOUD = "https://engineering-knowledge-hub-tbb.wukai9091.chatgpt.site"
 used_cloud = False
+connection = None
+last_session = None
 LOGIN = Path.home() / ".config/engineering-knowledge/site-login.json"
 ATTACHMENTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"}
 EXCLUDED = {"backup", "backups", "node_modules", "dist", "build", "vendor", "src", "scripts", "logs", "备份", "聊天"}
@@ -40,11 +44,26 @@ def endpoint(server):
     return url
 
 
+@atexit.register
+def close_connection():
+    global connection
+    if connection:
+        connection[2].close()
+        connection = None
+
+
 def request(binding, route, payload=None, archive=False, method=None, raw=False):
-    global used_cloud
+    global used_cloud, connection, last_session
     url = endpoint(binding["server"])
     client = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-    conn = client(url.hostname, url.port, timeout=20)
+    query = route in ("session", "mcp") or route.startswith("search?")
+    reuse = query and connection and connection[0] == url and monotonic() < connection[1]
+    if reuse:
+        conn = connection[2]
+        connection = None
+    else:
+        close_connection()
+        conn = client(url.hostname, url.port, timeout=8 if query else 20)
     try:
         headers = {"Content-Type": "application/json"}
         if binding["server"].rstrip("/") == CLOUD:
@@ -61,13 +80,22 @@ def request(binding, route, payload=None, archive=False, method=None, raw=False)
         if route not in ("invitations/redeem", "register"):
             headers["Authorization"] = "Bearer " + binding["token"]
         body = encode(payload) if payload is not None else None
-        conn.request(method or ("POST" if body is not None else "GET"), "/api/" + route, body, headers)
-        response = conn.getresponse()
+        verb = method or ("POST" if body is not None else "GET")
+        try:
+            conn.request(verb, "/api/" + route, body, headers)
+            response = conn.getresponse()
+        except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+            if not reuse:
+                raise
+            conn.close()
+            conn.request(verb, "/api/" + route, body, headers)
+            response = conn.getresponse()
         if route == "invitations/redeem":
             require(response.status != 403, "邀请无效、已使用、已过期或已被撤销")
         if route == "register":
             require(response.status not in (400, 403, 409), "邀请码无效、过期、用尽或注册已关闭，请联系超级管理员")
         if response.status == 401:
+            last_session = None
             raise AuthorizationError("令牌无效或账号已停用，请核实授权")
         require(response.status != 429, "尝试次数过多，请稍后重试")
         require(response.status != 413, "请求过大，请缩小同步范围或分批上传")
@@ -82,13 +110,28 @@ def request(binding, route, payload=None, archive=False, method=None, raw=False)
             return data
         if raw:
             return data
-        return json.loads(data)
+        result = json.loads(data)
+        if query and not response.will_close:
+            connection = (url, monotonic() + 5, conn)
+        return result
     finally:
-        conn.close()
+        if not connection:
+            conn.close()
+
+
+def session_user(binding):
+    global last_session
+    key = (binding["server"], binding["token"])
+    if last_session and last_session[0] == key and monotonic() < last_session[1]:
+        return last_session[2]
+    user = request(binding, "session")["user"]
+    if user and user["active"]:
+        last_session = (key, monotonic() + 5, user)
+    return user
 
 
 def check_account(binding):
-    user = request(binding, "session")["user"]
+    user = session_user(binding)
     if not user or not user["active"]:
         raise AuthorizationError("令牌无效或账号已停用，请核实授权")
     if user["username"] != binding["username"] or user["id"] != binding.get("userId", user["id"]):
@@ -147,7 +190,7 @@ def cloud_account(config, manual=False, register=False, new_only=False, readonly
             lock.rmdir()
     require(re.fullmatch(r"[\w-]{43}", token, re.ASCII), "云端令牌格式不正确")
     auth = {"server": CLOUD, "token": token}
-    user = request(auth, "session")["user"]
+    user = session_user(auth)
     require(user and user["active"] and type(user["id"]) is int, "令牌无效或账号已停用，请联系超级管理员")
     require(user_id is None or user_id == user["id"], "令牌属于其他账号，已保留原身份")
     auth["userId"] = user["id"]
@@ -683,8 +726,8 @@ def reconcile(args, root, path, before, binding, entry=None):
     return done
 
 
-def main():
-    parser = argparse.ArgumentParser(description=WARNING)
+def main(prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description=WARNING)
     parser.add_argument("--config", default=os.environ.get("ENGINEERING_KNOWLEDGE_CONFIG", DEFAULT))
     commands = parser.add_subparsers(dest="command", required=True)
     login = commands.add_parser("login", help="登录云端，首次注册需团队邀请码，不上传笔记")
@@ -692,7 +735,7 @@ def main():
     login.add_argument("--no-browser", action="store_true", help="仅注册或验证身份，不打开浏览器")
     profile = commands.add_parser("profile", help="更新本人的云端显示名称")
     profile.add_argument("--name", required=True)
-    init = commands.add_parser("init", help="预览云端初始化。本人确认一次后绑定、首传并启用自动同步")
+    init = commands.add_parser("sync-init", aliases=["init"], help="预览云端初始化。本人确认一次后绑定、首传并启用自动同步")
     init.add_argument("--confirm", help="本人确认过的初始化清单指纹")
     bind = commands.add_parser("bind", help="绑定站点，不上传知识内容")
     bind.add_argument("--server", required=True)
@@ -723,31 +766,48 @@ def main():
     push = commands.add_parser("push")
     push.add_argument("--confirm", required=True)
     push.add_argument("--replace-conflicts", action="store_true")
-    search = commands.add_parser("search")
-    search.add_argument("keyword")
     ask = commands.add_parser("ask", help="跨库检索并显示带来源的回答")
+    ask.set_defaults(cross_library=True)
     ask.add_argument("keyword")
     ask.add_argument("--scope", choices=["me", "public", "all"], default="all")
+    ask.add_argument("--limit", type=int, default=3, help="返回条数，1 到 20，默认 3")
+    ask.add_argument("--verbose", action="store_true", help="保留完整片段和排序信息")
     filters = ("project", "tag", "author", "from", "to")
     for field in filters:
         ask.add_argument("--" + field)
+    if prog == "ek":
+        commands.add_parser("search", parents=[ask], add_help=False, help="跨库搜索知识片段")
+    else:
+        search = commands.add_parser("search")
+        search.add_argument("keyword")
+        search.add_argument("--scope", required=True, choices=["me", "public"])
     download = commands.add_parser("download")
     download.add_argument("--output", required=True)
-    for command in (search, download):
-        command.add_argument("--scope", required=True, choices=["me", "public"])
+    download.add_argument("--scope", required=True, choices=["me", "public"])
     args = parser.parse_args()
+    if args.command == "sync-init":
+        args.command = "init"
     config = absolute(args.config)
     if args.command in ("login", "profile"):
         return cloud_command(args, config)
-    if args.command == "ask":
-        require(args.keyword.strip(), "请输入非空问题")
+    if getattr(args, "cross_library", False):
+        require(1 <= len(args.keyword.strip()) <= 200, "请输入 1 到 200 个字符")
+        require(1 <= args.limit <= 20, "返回条数须为 1 到 20")
         binding = query_account(config)
-        query = {"q": args.keyword.strip(), "scope": args.scope}
+        query = {"q": args.keyword.strip(), "scope": args.scope, "limit": args.limit,
+                 "compact": "false" if args.verbose else "true"}
         for field in filters:
             value = getattr(args, field)
             if value:
                 query[field] = value
-        return request(binding, "search?" + urlencode(query))
+        data = request(binding, "search?" + urlencode(query))
+        data["results"] = data["results"][:args.limit]
+        if not args.verbose:
+            if args.command == "search":
+                data.pop("answer", None)
+            for hit in data["results"]:
+                hit.pop("score", None)
+        return data
     if args.command in ("pull", "restore") and args.output:
         target = Path(args.output).expanduser()
         require(target.is_absolute() and ".." not in target.parts and not target.is_symlink(), "请选择绝对路径的新目录")
@@ -859,9 +919,9 @@ def main():
     return {"downloaded": str(target)}
 
 
-if __name__ == "__main__":
+def cli(prog=None):
     try:
-        print(encode(main()).decode(), end="", flush=True)
+        print(encode(main(prog)).decode(), end="", flush=True)
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, zipfile.BadZipFile) as error:
         sys.exit(f"同步操作未完成。{error}")
     if used_cloud:
@@ -869,3 +929,7 @@ if __name__ == "__main__":
         notice = updates.daily(CLOUD)
         if notice:
             print(notice, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    cli()

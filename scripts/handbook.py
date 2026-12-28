@@ -65,6 +65,18 @@ def settings(cfg):
     return root, state
 
 
+def sync_status(root, state):
+    path = state / "sync.json"
+    try:
+        if not path.exists() and not path.is_symlink():
+            return {"enabled": False, "paused": False}
+        from sync import bound
+        _, binding = bound(root, path)
+        return {"enabled": binding["enabled"] is True, "paused": bool(binding.get("paused"))}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {"enabled": False, "paused": True, "error": "请核对本地同步授权与文件权限"}
+
+
 def write(path, data, before):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if data is None:
@@ -239,8 +251,8 @@ def change(args, cfg, root, state):
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description="工程知识库本地维护")
+def main(prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="工程知识库本地维护")
     parser.add_argument("--config", default=os.environ.get("ENGINEERING_KNOWLEDGE_CONFIG", DEFAULT))
     commands = parser.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", help="绑定现有手册，明确新建时加 --create")
@@ -251,6 +263,12 @@ def main():
     init.add_argument("--language", default="zh-CN")
     init.add_argument("--create", action="store_true")
     commands.add_parser("info", help="查看入口与进度位置")
+    commands.add_parser("context", help="只读查看入口导航、语言和本地同步状态")
+    search = commands.add_parser("search", help="在指定手册中定位关键词，默认查入口")
+    search.add_argument("keyword")
+    search.add_argument("file", nargs="?")
+    search.add_argument("--limit", type=int, default=3, metavar="1-20", help="最多返回的匹配行数，默认 3")
+    search.add_argument("--verbose", action="store_true", help="增加匹配行的上下文长度")
     show = commands.add_parser("show", help="默认只读标题与文件指纹")
     show.add_argument("file", nargs="?")
     show.add_argument("--lines", metavar="START:END")
@@ -280,6 +298,69 @@ def main():
     if args.command == "info":
         return {"entry": str(entry), "root": str(root), "language": cfg.get("language", "zh-CN"),
                 "progress": str(state / "progress.json"), "backups": str(state / "backups")}
+    if args.command in ("context", "search"):
+        sensitive = re.compile(r"密码|口令|密钥|凭据|验证码|邀请码|令牌|私钥|token|password|secret|"
+                               r"api[_-]?key|authorization|cookie|bearer|[a-z0-9_-]{32,}|\d{11}|@[^\s@.]+\.", re.I)
+    if args.command == "context":
+        navigation, headings = [], []
+        with entry.open(encoding="utf-8-sig") as source:
+            for number, line in enumerate(source, 1):
+                if number > 48 or len(navigation) == 7:
+                    break
+                line = line.strip()
+                target = ""
+                if line.startswith("|") and ("[[" in line or "](" in line or "章" in line):
+                    title, _, destination = line[1:].partition("|")
+                    title = title.strip()
+                    link = re.search(r"\[\[([^#|\\\]]+)", destination)
+                    if link:
+                        target = link[1]
+                    elif "章" in destination:
+                        target = destination.split("章", 1)[0].strip() + "章"
+                elif re.match(r"^[-*+] +\[", line):
+                    title = line[2:].strip()
+                elif re.match(r"^#{2,3}\s", line) and not sensitive.search(line):
+                    headings.append(f"{number} {line.lstrip('# ')[:38]}")
+                    continue
+                else:
+                    continue
+                title = re.sub(r"\[\[([^\]]+)\]\]", lambda m: m[1].split("|")[-1].lstrip("#"), title)
+                title = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", title)
+                if title and not sensitive.search(title + target):
+                    item = f"{number} {title[:38]}"
+                    if target and len(target) <= 22:
+                        item += " → " + target
+                    navigation.append(item)
+        result = {"entry": str(entry), "language": cfg.get("language", "zh-CN"), "sync": sync_status(root, state),
+                  "navigation": navigation or headings[:7]}
+        while result["navigation"] and len(encode(result).decode()) > 500:
+            result["navigation"].pop()
+        return result
+    if args.command == "search":
+        keyword = args.keyword.strip().lower()
+        require(keyword, "请输入非空关键词")
+        require(1 <= args.limit <= 20, "--limit 须为 1 到 20")
+        name = args.file or cfg["entry"]
+        results = []
+        heading = ""
+        width = 200 if args.verbose else 72
+        table_sensitive = False
+        with document(root, name).open(encoding="utf-8-sig") as source:
+            for number, line in enumerate(source, 1):
+                text = line.strip()
+                private = bool(sensitive.search(text) or re.search(r"账号|账户|用户名|手机号码|邮箱|凭证", text))
+                table_sensitive = "|" in text and (table_sensitive or private)
+                if re.match(r"^#{1,6}\s", line):
+                    heading = "" if private else text.lstrip("# ")[:80]
+                index = text.lower().find(keyword)
+                if index < 0:
+                    continue
+                start = max(0, index - width // 3)
+                snippet = "" if private or table_sensitive else text[start:start + width]
+                results.append({"line": number, "heading": heading, "snippet": snippet})
+                if len(results) == args.limit:
+                    break
+        return {"file": name, "results": results}
     if args.command == "show":
         name = args.file or cfg["entry"]
         data = read(document(root, name))
@@ -347,10 +428,14 @@ def main():
     return change(args, cfg, root, state)
 
 
-if __name__ == "__main__":
+def cli(prog=None):
     try:
-        result = main()
+        result = main(prog)
         if result is not None:
             print(encode(result).decode(), end="")
     except (OSError, ValueError, KeyError, TypeError) as error:
         sys.exit(f"未完成操作，原因是 {error}")
+
+
+if __name__ == "__main__":
+    cli()

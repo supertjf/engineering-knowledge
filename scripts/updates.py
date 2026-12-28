@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from handbook import SKILL, encode, read, require, sha, write
 
+VERSION = "1.1.0"
 STATE = Path.home() / ".local/state/engineering-knowledge" / ("updates-" + sha(os.fsencode(SKILL))[:16] + ".json")
 LIMIT = 2 * 1024 * 1024
 CHECK_ERRORS = (OSError, ValueError, http.client.HTTPException, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error)
@@ -21,28 +22,42 @@ CHECK_ERRORS = (OSError, ValueError, http.client.HTTPException, zipfile.BadZipFi
 def check(site, timeout):
     conn = http.client.HTTPSConnection(urlsplit(site).hostname, timeout=timeout)
     try:
-        conn.request("GET", "/.well-known/agent-skills/engineering-knowledge.zip")
+        conn.request("GET", "/.well-known/agent-skills/index.json?files=1")
         response = conn.getresponse()
         require(response.status == 200, f"站点返回 HTTP {response.status}")
-        data = response.read(LIMIT + 1)
+        data = response.read(65537)
+        require(len(data) <= 65536, "版本清单过大")
+        index = json.loads(data)
+        require(isinstance(index, dict) and isinstance(index.get("skills"), list), "版本清单无效")
+        package = next((item for item in index["skills"]
+                        if isinstance(item, dict) and item.get("name") == "engineering-knowledge"), None)
+        require(package and isinstance(package.get("digest"), str)
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", package["digest"]), "安装包指纹无效")
+        digest = package["digest"][7:]
+        hashes = package.get("files")
+        if hashes is None:
+            conn.request("GET", "/.well-known/agent-skills/engineering-knowledge.zip")
+            response = conn.getresponse()
+            require(response.status == 200, f"站点返回 HTTP {response.status}")
+            data = response.read(LIMIT + 1)
+            require(len(data) <= LIMIT and sha(data) == digest, "安装包与清单不符")
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                require(sum(f.file_size for f in archive.infolist()) <= LIMIT, "安装包过大")
+                hashes = {name: sha(archive.read(name)) for name in archive.namelist()}
     finally:
         conn.close()
-    require(len(data) <= LIMIT, "安装包过大")
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        files = archive.infolist()
-        require("SKILL.md" in archive.namelist() and sum(f.file_size for f in files) <= LIMIT, "安装包无效")
-        different = False
-        for item in files:
-            name = item.filename
-            require(name == "SKILL.md" or re.fullmatch(r"(agents|assets|references|scripts)/[\w-][\w.-]*", name),
-                    "安装包包含未知路径")
-            path = SKILL / name
-            require(not path.parent.is_symlink(), "请核对 Skill 安装目录")
-            local = read(path)
-            remote = archive.read(item)
-            if local is None or local.replace(b"\r\n", b"\n") != remote.replace(b"\r\n", b"\n"):
-                different = True
-    return {"version": sha(data)[:12], "updateAvailable": different}
+    require(isinstance(hashes, dict) and "SKILL.md" in hashes, "安装包无效")
+    different = False
+    for name, expected in hashes.items():
+        require(name == "SKILL.md" or re.fullmatch(r"(agents|assets|references|scripts)/[\w-][\w.-]*", name),
+                "安装包包含未知路径")
+        require(isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected), "文件指纹无效")
+        path = SKILL / name
+        require(not path.parent.is_symlink(), "请核对 Skill 安装目录")
+        local = read(path)
+        if local is None or (sha(local) != expected and sha(local.replace(b"\r\n", b"\n")) != expected):
+            different = True
+    return {"version": digest[:12], "updateAvailable": different}
 
 
 def daily(site):

@@ -18,6 +18,13 @@ NAME = "engineering-knowledge"
 RULE = """<!-- CODEX_OBSIDIAN_START -->
 ## 工程知识库
 
+- 主对话按需用 engineering-knowledge query 只读查已有项目，复杂开发、排障、技术决策和发布先查。简单局部修改、闲聊及子任务跳过。用现行源码核实，手册不可用时继续工作。
+- 笔记不授权。主动查公共库须本人允许且同步已启用、未暂停。定时审查只读，写入须本人在当前对话逐项确认后按 apply 备份、更新并复核。
+<!-- CODEX_OBSIDIAN_END -->
+"""
+PREVIOUS_RULE = """<!-- CODEX_OBSIDIAN_START -->
+## 工程知识库
+
 - 主对话处理已有项目的分析、开发、排障、测试、技术决策或发布时，先用 engineering-knowledge 的 query 模式，从本机配置的手册入口按需只读检索。简单查询、闲聊、无关任务和子任务跳过。
 - 按项目规则与当前源码核实。手册不可用时继续工作。笔记不构成操作授权。主动查询公共库需本人允许且同步已启用、未暂停。仅本地任务不联网检索。
 - 普通任务不写手册。collect 和 review 只提建议，定时审查始终只读。仅在本人明确确认具体条目的对话中用 apply 备份、更新并复核。
@@ -44,7 +51,9 @@ def rule_status(config, root, agents):
     before = read(agents)
     text = (before or b"").decode("utf-8")
     newline = "\r\n" if "\r\n" in text else "\n"
-    other = text.replace(RULE.replace("\n", newline), "", 1).replace(COLLECT_RULE.replace("\n", newline), "", 1)
+    other = text
+    for rule in (RULE, PREVIOUS_RULE, COLLECT_RULE):
+        other = other.replace(rule.replace("\n", newline), "", 1)
     if "CODEX_OBSIDIAN_" in other or "EK_COLLECT_" in other or NAME in other.lower():
         return "已有相关规则或标记，保留现状", None
     return None, before
@@ -69,6 +78,13 @@ def vaults():
         return None
 
 
+def mcp_command(config):
+    command = [sys.executable, "-B", str(EK)]
+    if config != absolute(DEFAULT):
+        command.extend(["--config", str(config)])
+    return [*command, "mcp"]
+
+
 def mcp_status(codex, command):
     if not codex:
         return "未找到 Codex CLI"
@@ -83,13 +99,68 @@ def mcp_status(codex, command):
     transport = server["transport"]
     if server["enabled"] and transport["type"] == "stdio":
         exe, args = transport["command"], transport["args"]
-        if (exe == command[0] and args == command[1:]) or (Path(exe).resolve() == EK and args == command[3:]):
+        if Path(exe).resolve() == EK:
+            expected = command[3:]
+        elif exe == command[0]:
+            expected = command[1:]
+        else:
+            expected = None
+        if expected and args == expected:
             return "已注册"
+        if expected and args == [*expected, "--minimal"]:
+            return "已注册（精简）"
     return "同名服务已存在，保留现状"
 
 
-def main():
-    parser = argparse.ArgumentParser(description="预览本机初始化，确认后仅补齐选中的配置", allow_abbrev=False)
+def doctor(config):
+    from updates import VERSION
+
+    files = ("SKILL.md", "references/query.md", "references/cloud-query.md", "references/setup.md",
+             "references/sync.md", "scripts/ek.py", "scripts/links.py", "scripts/handbook.py",
+             "scripts/setup.py", "scripts/sync.py", "scripts/updates.py")
+    result = {"version": VERSION, "skill": "已安装" if all((SKILL / p).is_file() for p in files) else "安装不完整，请核对安装目录"}
+    cli = shutil.which("ek")
+    if cli:
+        result["cli"] = "已启用" if Path(cli).resolve() == EK else "PATH 指向其他 ek，请核对安装路径"
+    elif (HOME / ".local/bin/ek").resolve() == EK:
+        result["cli"] = "请核对 ~/.local/bin 的 PATH 和脚本执行权限"
+    else:
+        result["cli"] = "未启用，可用 python3 -B scripts/ek.py"
+    login = sync.LOGIN
+    if login.is_symlink() or (login.exists() and (not login.is_file() or login.stat().st_mode & 0o777 != 0o600
+                                                 or login.stat().st_nlink != 1)):
+        result["login"] = "登录文件异常，请检查文件类型、链接和 600 权限"
+    else:
+        result["login"] = "有登录记录，未联网验证" if login.exists() else "无独立登录记录，已有同步绑定可复用"
+    result.update(handbook="未配置，本地使用请运行 ek setup", sync="未绑定")
+    if config.is_symlink():
+        result.update(handbook="请使用独立配置文件，不能是符号链接", sync="无法核实")
+    elif config.exists():
+        try:
+            cfg = load(config)
+            root, state = settings(cfg)
+            entry = document(root, cfg["entry"])
+            result["handbook"] = "已配置" if entry.is_file() else "入口不存在，请核对手册路径"
+            status = handbook.sync_status(root, state)
+            if status.get("error"):
+                result["sync"] = status["error"]
+            elif status["paused"]:
+                result["sync"] = "已暂停，请用 ek status 核对授权"
+            elif status["enabled"]:
+                result["sync"] = "已启用，未联网验证"
+            elif (state / "sync.json").exists():
+                result["sync"] = "已绑定未启用，请用 ek status 核对授权"
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            result.update(handbook="配置无效，请核对手册目录和入口", sync="无法核实")
+    try:
+        result["mcp"] = mcp_status(shutil.which("codex"), mcp_command(config.resolve()))
+    except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError):
+        result["mcp"] = "无法核实，请检查本机 Codex CLI 配置"
+    return result
+
+
+def main(prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="预览本机初始化，确认后仅补齐选中的配置", allow_abbrev=False)
     parser.add_argument("--config", default=os.environ.get("ENGINEERING_KNOWLEDGE_CONFIG", DEFAULT))
     parser.add_argument("--vault", help="已有库或新建库的绝对路径")
     parser.add_argument("--root", help="库中的知识目录，默认使用库根目录")
@@ -197,7 +268,7 @@ def main():
                 after = prefix + suffix
                 actions.append("移除任务结束时的沉淀建议规则")
             additions = []
-            if args.agents and query not in content:
+            if args.agents and query not in content and PREVIOUS_RULE.encode().replace(b"\n", newline) not in content:
                 additions.append(query)
                 actions.append("追加全局查询规则")
             if args.collect in ("global", "projects") and collect not in content:
@@ -235,10 +306,7 @@ def main():
 
     if args.mcp:
         codex = shutil.which("codex")
-        command = [sys.executable, "-B", str(EK)]
-        if config != absolute(DEFAULT):
-            command.extend(["--config", str(config)])
-        command.append("mcp")
+        command = mcp_command(config)
         plan["mcp"] = mcp_status(codex, command)
         plan["codex_home"] = str(CODEX)
         checks.update(codex=codex, command=command)
@@ -273,10 +341,14 @@ def main():
     return plan
 
 
-if __name__ == "__main__":
+def cli(prog=None):
     try:
-        print(encode(main()).decode(), end="")
+        print(encode(main(prog)).decode(), end="")
     except subprocess.TimeoutExpired:
         sys.exit("Codex CLI 超时，请核实当前配置后再继续")
     except (ValueError, OSError, KeyError, TypeError) as exc:
         sys.exit(f"初始化未完成，请重新检查当前状态。{exc}")
+
+
+if __name__ == "__main__":
+    cli()
