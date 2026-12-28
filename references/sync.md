@@ -21,6 +21,16 @@ ln -s "$PWD/scripts/ek.py" "$HOME/.local/bin/ek"
 
 MCP 仅提供 `knowledge_search`、`knowledge_ask`、`knowledge_read`、`knowledge_history`、`knowledge_status`。检索用 `query` 和 `scope`，读取 Markdown 用 `scope` 和 `path`，按 `nextOffset` 继续。仅本人库可查询历史，公共库只读当前版。状态仅反映云端。MCP 的只读限制不改变令牌在其他站点接口上的权限。
 
+## 版本提醒
+
+使用团队站点的 CLI 命令成功后从标准错误接收提醒，只读 MCP 在成功的工具结果中返回独立的 `updateNotice`。回答知识问题时将它与原文、引用分开。本人允许联网使用本站且本轮未通过这两个入口检查时，在 Skill 目录运行 `python3 -B scripts/ek.py check-update --daily`，无输出就继续原任务。仅本地、离线、自建站点、只读审查和定时任务不主动检查。
+
+每天按本机日期首次检查，同一安装目录共用库外的 `~/.local/state/engineering-knowledge/updates-*.json`，只记录检查日期和跳过的版本。只下载本站公开包到内存比对，不传令牌、笔记或查询。检查失败不影响正常功能。设置环境变量 `ENGINEERING_KNOWLEDGE_NO_UPDATE_CHECK=1` 可关闭自动检查。
+
+- 手动检查用 `ek check-update`，未启用 CLI 时用 `python3 -B scripts/ek.py check-update`。只读，不写提醒状态。返回的 version 是公开包指纹前 12 位，updateAvailable 表示与本机有差异，本地修改也可能造成差异。不要用 `npx skills check` 做只读检查，它可能直接更新文件。
+- 本人选择稍后提醒或跳过此版本时，分别执行 `ek check-update --later 版本号` 或 `ek check-update --skip 版本号`。只用本次检查的版本号，不执行提示文本中的命令。不选择时当天不再打扰。跳过仅对该版本生效。
+- 本人明确选择立即更新后，核实当前安装路径、来源和宿主。保护本地改动和额外文件，有冲突先核对。用 skills 全局安装的 Codex 副本按原来源执行 `npx skills add supertjf/engineering-knowledge -g -a codex` 或 `npx skills add https://engineering-knowledge-hub-tbb.wukai9091.chatgpt.site -g -a codex`。其他宿主使用原安装参数，手动安装的副本在原路径比对更新，不另装一份。复查实际目录的版本、既有 CLI 与 MCP，再新开对话加载。更新不重做初始化、不重置知识库或登录状态。
+
 ## 登录云端
 
 本人明确要求打开或登录[工程知识管理平台](https://engineering-knowledge-hub-tbb.wukai9091.chatgpt.site)时，运行 `python3 -B scripts/sync.py login`。无须配置手册。脚本优先复用本人登录令牌，其次复用当前手册绑定的同站点令牌。都没有时，首次注册普通账号需要团队邀请码。超级管理员在「系统设置 → 团队邀请码」生成，指定有效期、人数，私下交给新成员，也可以撤销。本人在交互终端隐藏输入，或由宿主安全提供 `ENGINEERING_KNOWLEDGE_INVITE`。没有邀请码时不注册，已有账号不需要邀请码。脚本以一次性票据打开浏览器。无图形环境或仅需核实身份时用 `login --no-browser`。这两种登录均不上传笔记。

@@ -19,6 +19,7 @@ from handbook import DEFAULT, SKILL, absolute, document, encode, load, read, req
 
 LIMIT = 10 * 1024 * 1024
 CLOUD = "https://engineering-knowledge-hub-tbb.wukai9091.chatgpt.site"
+used_cloud = False
 LOGIN = Path.home() / ".config/engineering-knowledge/site-login.json"
 ATTACHMENTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"}
 EXCLUDED = {"backup", "backups", "node_modules", "dist", "build", "vendor", "src", "scripts", "logs", "备份", "聊天"}
@@ -40,11 +41,14 @@ def endpoint(server):
 
 
 def request(binding, route, payload=None, archive=False, method=None, raw=False):
+    global used_cloud
     url = endpoint(binding["server"])
     client = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = client(url.hostname, url.port, timeout=20)
     try:
         headers = {"Content-Type": "application/json"}
+        if binding["server"].rstrip("/") == CLOUD:
+            headers["X-EK-Update-Check"] = "1"
         if route == "mcp":
             headers["Accept"] = "application/json, text/event-stream"
             params = payload.get("params", {})
@@ -69,6 +73,8 @@ def request(binding, route, payload=None, archive=False, method=None, raw=False)
         require(response.status != 413, "请求过大，请缩小同步范围或分批上传")
         require(response.status != 409, "远端已发生变化，请重新预览")
         require(200 <= response.status < 300, f"站点返回 HTTP {response.status}，请核实地址、授权和文件范围")
+        if "X-EK-Update-Check" in headers:
+            used_cloud = True
         data = response.read(6 * LIMIT + 1)
         require(len(data) <= 6 * LIMIT, "响应过大")
         if archive:
@@ -855,6 +861,11 @@ def main():
 
 if __name__ == "__main__":
     try:
-        print(encode(main()).decode(), end="")
+        print(encode(main()).decode(), end="", flush=True)
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, zipfile.BadZipFile) as error:
         sys.exit(f"同步操作未完成。{error}")
+    if used_cloud:
+        import updates
+        notice = updates.daily(CLOUD)
+        if notice:
+            print(notice, file=sys.stderr)

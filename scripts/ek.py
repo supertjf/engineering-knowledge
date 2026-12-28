@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 import sync
+import updates
 
 
 def error(request_id, code, message):
@@ -41,6 +42,15 @@ def mcp(config):
                     if (not isinstance(response, dict) or response.get("jsonrpc") != "2.0"
                             or response.get("id") != request_id or ("result" in response) == ("error" in response)):
                         response = error(request_id, -32603, "站点返回了无效的 MCP 响应")
+                    elif (payload["method"] == "tools/call" and binding["server"].rstrip("/") == sync.CLOUD
+                          and isinstance(response.get("result"), dict) and not response["result"].get("isError")):
+                        result = response["result"]
+                        data = result.get("structuredContent")
+                        if isinstance(data, dict) and result.get("content") and "updateNotice" not in data:
+                            notice = updates.daily(sync.CLOUD)
+                            if notice:
+                                data["updateNotice"] = notice
+                                result["content"][0]["text"] = json.dumps(data, ensure_ascii=False)
                 except sync.AuthorizationError:
                     binding = None
                     response = error(request_id, -32001, "登录已失效，请在个人终端运行 ek login --token")
@@ -57,6 +67,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例
   ek setup                               检查本机配置，按需初始化手册、规则、CLI 和 MCP
+  ek check-update                        只读检查 Skill 更新，不安装
   ek local info                          查看本地手册入口
   ek local show --lines 1:15             读取指定行
   ek login --token                       隐藏输入已有令牌
@@ -79,6 +90,8 @@ def main():
         return
     if "--token" in args.args and args.command != "login":
         parser.error("--token 仅适用于 ek login，令牌需在提示后隐藏输入")
+    if args.command == "check-update":
+        return updates.main(sync.CLOUD, args.args)
     if args.command == "mcp":
         if args.args in (["--help"], ["-h"]):
             print("ek [--config 绝对路径] mcp  通过标准输入输出连接只读 MCP，复用已有登录身份")
