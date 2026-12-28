@@ -23,6 +23,31 @@ RULE = """<!-- CODEX_OBSIDIAN_START -->
 - 普通任务不写手册。collect 和 review 只提建议，定时审查始终只读。仅在本人明确确认具体条目的对话中用 apply 备份、更新并复核。
 <!-- CODEX_OBSIDIAN_END -->
 """
+SCOPES = ("global", "projects", "manual")
+COLLECT_RULE = """<!-- EK_COLLECT_START -->
+## 工程知识沉淀
+
+- 主对话完成研发任务且有可复用的新结论时，在 engineering-knowledge 的 Skill 目录运行 `python3 -B scripts/setup.py --check-collect`，每个涉及的项目追加一次 `--project "项目根目录绝对路径"`。仅当返回 eligible=true 时按 collect 提炼当前任务，无法核实时跳过。遵守本人限制和「不记录本次」，排除隐私和密钥，子任务和定时任务不触发。
+- 仅在对话中列出有增量的建议，不回扫历史，不自动写入或上传。本人逐项确认后才可在该对话中按 apply 备份、更新并复核。
+<!-- EK_COLLECT_END -->
+"""
+
+
+def rule_status(config, root, agents):
+    override = agents.with_name("AGENTS.override.md")
+    if root in agents.parents:
+        return "全局规则位于知识目录内，保留现状", None
+    if config != absolute(DEFAULT):
+        return "独立配置不自动写入全局规则", None
+    if agents.is_symlink() or override.is_symlink() or (read(override) or b"").strip():
+        return "存在链接或优先规则，保留现状", None
+    before = read(agents)
+    text = (before or b"").decode("utf-8")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    other = text.replace(RULE.replace("\n", newline), "", 1).replace(COLLECT_RULE.replace("\n", newline), "", 1)
+    if "CODEX_OBSIDIAN_" in other or "EK_COLLECT_" in other or NAME in other.lower():
+        return "已有相关规则或标记，保留现状", None
+    return None, before
 
 
 def vaults():
@@ -71,10 +96,21 @@ def main():
     parser.add_argument("--entry", help="相对知识目录的手册路径，默认工程知识手册.md")
     parser.add_argument("--create", action="store_true", help="用模板创建缺失的手册")
     parser.add_argument("--agents", action="store_true", help="追加 Codex 全局查询规则")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--collect", choices=SCOPES, help="沉淀建议范围：全局、指定项目或手动")
+    mode.add_argument("--check-collect", action="store_true", help="只读核对本次任务能否主动提炼")
+    parser.add_argument("--project", action="append", default=[], help="项目根目录的绝对路径，可重复")
     parser.add_argument("--cli", action="store_true", help="在 ~/.local/bin 启用 ek")
     parser.add_argument("--mcp", action="store_true", help="向 Codex 注册只读 MCP")
     parser.add_argument("--confirm", help="本次本机配置预览的 digest")
     args = parser.parse_args()
+    require(not args.check_collect or not any((args.vault, args.agents, args.cli, args.mcp, args.confirm)),
+            "范围检查只接受配置和项目目录")
+    require(not args.project or args.collect == "projects" or args.check_collect,
+            "仅指定项目沉淀或检查范围时使用 --project")
+    require(args.collect != "projects" or args.project, "指定项目沉淀需要至少一个 --project")
+    projects = sorted({str(absolute(p)) for p in args.project})
+    require(all(Path(p).is_dir() for p in projects), "请选择存在的项目根目录")
     require(not Path(args.config).expanduser().is_symlink(), "配置文件不能是符号链接")
     config = absolute(args.config)
     require(config not in (sync.LOGIN.resolve(), CODEX / "AGENTS.md", CODEX / "config.toml"),
@@ -82,8 +118,12 @@ def main():
     require(args.vault or not (args.create or args.root or args.entry), "新配置请同时指定 --vault")
     require(not (args.vault and config.exists()), "已有配置请省略手册参数，换库请指定独立配置")
     actions = []
-    plan = {"config": str(config), "saved_login": sync.LOGIN.is_file(), "sync": "未绑定", "actions": actions}
+    plan = {"config": str(config), "saved_login": sync.LOGIN.is_file(), "sync": "未绑定", "actions": actions,
+            "collect_choices": SCOPES, "collection": None}
     checks = {}
+    agents = CODEX / "AGENTS.md"
+    edit_rules = False
+    save_collection = False
     if args.vault or config.exists():
         if args.vault:
             args.vault = str(absolute(args.vault))
@@ -98,6 +138,22 @@ def main():
         plan.update(vault=cfg["vault"], root=str(root), entry=str(entry))
         require(not args.create or not entry.exists(), "入口已存在，请去掉 --create 直接绑定")
         require(args.create or entry.is_file(), "入口不存在。仅在获准新建时使用 --create")
+        preference = state / "collection.json"
+        saved = read(preference)
+        if saved is not None:
+            current = json.loads(saved)
+            require(current["entry"] == str(entry) and current["scope"] in SCOPES
+                    and isinstance(current["projects"], list), "请核实当前手册的沉淀范围配置")
+            plan["collection"] = current
+        if args.check_collect:
+            allowed = False
+            if saved is not None and current["scope"] != "manual":
+                allowed = current["scope"] == "global" or (
+                    bool(projects) and all(p in current["projects"] for p in projects))
+            if allowed:
+                blocked, existing = rule_status(config, root, agents)
+                allowed = not blocked and COLLECT_RULE.encode() in (existing or b"").replace(b"\r\n", b"\n")
+            return {"eligible": allowed}
         data = read(entry)
         if data is not None:
             data.decode("utf-8-sig")
@@ -114,30 +170,49 @@ def main():
             plan["sync"] = {"enabled": account["enabled"], "paused": bool(account.get("paused")),
                             "pending": len(account.get("pending", {}))}
     else:
+        if args.check_collect:
+            return {"eligible": False}
         plan.update(vaults=vaults(), suggested=str(HOME / "Documents/工程知识库/工程知识手册.md"))
 
-    agents = CODEX / "AGENTS.md"
-    override = CODEX / "AGENTS.override.md"
-    if args.agents:
-        require("entry" in plan, "启用查询规则前请先选择本地手册")
+    if args.agents or args.collect:
+        require("entry" in plan, "设置规则或沉淀范围前请先选择本地手册")
+        if args.collect:
+            choice = {"entry": str(entry), "scope": args.collect, "projects": projects}
+            plan.update(collection_file=str(preference), requested_collection=choice)
+            checks["collection"] = sha(saved)
         plan["agents"] = str(agents)
-        if root in agents.parents:
-            plan["rules"] = "全局规则位于知识目录内，保留现状"
-        elif config != absolute(DEFAULT):
-            plan["rules"] = "独立配置不自动写入全局规则"
-        elif agents.is_symlink() or override.is_symlink() or (read(override) or b"").strip():
-            plan["rules"] = "存在链接或优先规则，保留现状"
+        blocked, before = rule_status(config, root, agents)
+        if blocked:
+            plan["rules"] = blocked
         else:
-            before = read(agents)
             content = before or b""
-            if b"CODEX_OBSIDIAN_" in content or NAME in content.decode("utf-8").lower():
-                plan["rules"] = "已有相关规则或标记，保留现状"
-            else:
-                newline = b"\r\n" if b"\r\n" in content else b"\n"
-                gap = (newline if content.endswith(b"\n") else newline * 2) if content else b""
-                after = content + gap + RULE.encode().replace(b"\n", newline)
-                checks["rules"] = sha(after)
+            newline = b"\r\n" if b"\r\n" in content else b"\n"
+            query = RULE.encode().replace(b"\n", newline)
+            collect = COLLECT_RULE.encode().replace(b"\n", newline)
+            after = content
+            if args.collect == "manual" and collect in content:
+                prefix, _, suffix = content.partition(collect)
+                if prefix.endswith(newline * 2):
+                    prefix = prefix[:-len(newline)]
+                after = prefix + suffix
+                actions.append("移除任务结束时的沉淀建议规则")
+            additions = []
+            if args.agents and query not in content:
+                additions.append(query)
                 actions.append("追加全局查询规则")
+            if args.collect in ("global", "projects") and collect not in content:
+                additions.append(collect)
+                actions.append("追加任务结束时的沉淀建议规则")
+            if additions:
+                if after:
+                    after += newline if after.endswith(b"\n") else newline * 2
+                after += newline.join(additions)
+            edit_rules = after != content
+            checks["rules"] = [sha(before), sha(after)]
+        if args.collect and (args.collect == "manual" or not blocked):
+            save_collection = plan["collection"] != choice
+            if save_collection:
+                actions.append("保存沉淀范围")
 
     link = HOME / ".local/bin/ek"
     if args.cli:
@@ -178,8 +253,11 @@ def main():
     require(actions and args.confirm == digest, "本机配置或选择已变化，请重新预览")
     if args.vault:
         handbook.setup(args, config)
-    if "追加全局查询规则" in actions:
+    if edit_rules:
         write(agents, after, before)
+    if save_collection:
+        write(preference, encode(choice), saved)
+        plan["collection"] = choice
     if "安装 ek" in actions or "启用脚本执行权限" in actions:
         EK.chmod(EK.stat().st_mode | 0o100)
         if "安装 ek" in actions:
