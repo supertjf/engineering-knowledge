@@ -17,7 +17,7 @@ from time import monotonic
 from urllib.parse import urlencode, urlsplit
 
 sys.dont_write_bytecode = True
-from handbook import DEFAULT, SKILL, absolute, document, encode, load, read, require, settings, sha, write
+from handbook import DEFAULT, SKILL, absolute, document, encode, load, mask_results, read, require, settings, sha, write
 
 LIMIT = 10 * 1024 * 1024
 CLOUD = "https://engineering-knowledge-hub-tbb.wukai9091.chatgpt.site"
@@ -802,6 +802,7 @@ def main(prog=None):
                 query[field] = value
         data = request(binding, "search?" + urlencode(query))
         data["results"] = data["results"][:args.limit]
+        mask_results(data)
         if not args.verbose:
             if args.command == "search":
                 data.pop("answer", None)
@@ -911,7 +912,9 @@ def main(prog=None):
     route = "libraries/" + args.scope
     if args.command == "search":
         require(args.keyword.strip(), "请输入非空关键词")
-        return request(binding, route + "?" + urlencode({"q": args.keyword}))
+        data = request(binding, route + "?" + urlencode({"q": args.keyword}))
+        mask_results(data)
+        return data
     target = absolute(args.output)
     require(target.suffix.lower() == ".zip" and not target.exists(), "请指定未使用的 .zip 输出路径")
     require(all(p not in target.parents for p in (absolute(cfg["vault"]), state, SKILL)), "下载文件须放在知识库、状态和 Skill 目录外")

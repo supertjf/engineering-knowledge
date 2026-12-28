@@ -15,6 +15,52 @@ SKILL = Path(__file__).resolve().parents[1]
 DEFAULT = "~/.config/engineering-knowledge/config.json"
 
 
+SECRET = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
+    r"|(?P<label>(?:(?<![a-z0-9])(?:password|passwd|access[_-]?token|refresh[_-]?token|token|api[_-]?key|client[_-]?secret|secret|cookie|authorization)"
+    r"|密码|口令|令牌|密钥|验证码|邀请码)[\"']?[ \t]*[:=：](?!=)[ \t]*(?:(?:bearer|basic)[ \t]+)?"
+    r"|(?<![a-z0-9])bearer[ \t]+)(?P<value>\"[^\"\r\n]+\"|'[^'\r\n]+'|[^\s,;，；。|}\]]+)"
+    r"|(?<![a-z0-9])(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9_]{20,}|github_pat_[a-z0-9_]{20,})"
+    r"|(?<!\d)1[3-9]\d{9}(?!\d)|(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,}", re.I)
+
+
+def mask(text):
+    def replace(match):
+        label, value = match["label"] or "", match["value"] or match[0]
+        if label and value.lower() in ("string", "number", "boolean", "null", "undefined", "true", "false", "token"):
+            return match[0]
+        if re.match(r"^(?:token|令牌)[\"']?[ \t]*[:：]", label, re.I) and re.fullmatch(r"[\u4e00-\u9fff]+", value):
+            return match[0]
+        return label + re.sub(r"[^\r\n]", "*", value)
+    return SECRET.sub(replace, text)
+
+
+def masked_lines(source):
+    private_key = False
+    for line in source:
+        if private_key:
+            end = re.search(r"-----END [A-Z ]*PRIVATE KEY-----", line, re.I)
+            if not end:
+                yield "***"
+                continue
+            private_key = False
+            line = "***" + line[end.end():]
+        if "-----" in line:
+            private_key = bool(re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", line, re.I)
+                               and not re.search(r"-----END [A-Z ]*PRIVATE KEY-----", line, re.I))
+        yield mask(line)
+
+
+def mask_results(data):
+    for hit in data.get("results", data.get("files", [])):
+        for key in ("heading", "snippet"):
+            if key in hit:
+                hit[key] = mask(hit[key])
+    for key in ("answer", "text"):
+        if key in data:
+            data[key] = mask(data[key])
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -298,13 +344,10 @@ def main(prog=None):
     if args.command == "info":
         return {"entry": str(entry), "root": str(root), "language": cfg.get("language", "zh-CN"),
                 "progress": str(state / "progress.json"), "backups": str(state / "backups")}
-    if args.command in ("context", "search"):
-        sensitive = re.compile(r"密码|口令|密钥|凭据|验证码|邀请码|令牌|私钥|token|password|secret|"
-                               r"api[_-]?key|authorization|cookie|bearer|[a-z0-9_-]{32,}|\d{11}|@[^\s@.]+\.", re.I)
     if args.command == "context":
         navigation, headings = [], []
         with entry.open(encoding="utf-8-sig") as source:
-            for number, line in enumerate(source, 1):
+            for number, line in enumerate(masked_lines(source), 1):
                 if number > 48 or len(navigation) == 7:
                     break
                 line = line.strip()
@@ -319,14 +362,14 @@ def main(prog=None):
                         target = destination.split("章", 1)[0].strip() + "章"
                 elif re.match(r"^[-*+] +\[", line):
                     title = line[2:].strip()
-                elif re.match(r"^#{2,3}\s", line) and not sensitive.search(line):
+                elif re.match(r"^#{2,3}\s", line):
                     headings.append(f"{number} {line.lstrip('# ')[:38]}")
                     continue
                 else:
                     continue
                 title = re.sub(r"\[\[([^\]]+)\]\]", lambda m: m[1].split("|")[-1].lstrip("#"), title)
                 title = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", title)
-                if title and not sensitive.search(title + target):
+                if title:
                     item = f"{number} {title[:38]}"
                     if target and len(target) <= 22:
                         item += " → " + target
@@ -344,27 +387,23 @@ def main(prog=None):
         results = []
         heading = ""
         width = 200 if args.verbose else 72
-        table_sensitive = False
         with document(root, name).open(encoding="utf-8-sig") as source:
-            for number, line in enumerate(source, 1):
+            for number, line in enumerate(masked_lines(source), 1):
                 text = line.strip()
-                private = bool(sensitive.search(text) or re.search(r"账号|账户|用户名|手机号码|邮箱|凭证", text))
-                table_sensitive = "|" in text and (table_sensitive or private)
                 if re.match(r"^#{1,6}\s", line):
-                    heading = "" if private else text.lstrip("# ")[:80]
+                    heading = text.lstrip("# ")[:80]
                 index = text.lower().find(keyword)
                 if index < 0:
                     continue
                 start = max(0, index - width // 3)
-                snippet = "" if private or table_sensitive else text[start:start + width]
-                results.append({"line": number, "heading": heading, "snippet": snippet})
+                results.append({"line": number, "heading": heading, "snippet": text[start:start + width]})
                 if len(results) == args.limit:
                     break
         return {"file": name, "results": results}
     if args.command == "show":
         name = args.file or cfg["entry"]
         data = read(document(root, name))
-        lines = data.decode("utf-8-sig").splitlines() if data is not None else []
+        lines = mask(data.decode("utf-8-sig")).splitlines() if data is not None else []
         if args.lines:
             start, end = map(int, args.lines.split(":"))
             require(1 <= start <= end, "行号从 1 开始且终点不小于起点")

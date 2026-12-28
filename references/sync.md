@@ -20,7 +20,7 @@ ln -s "$PWD/scripts/ek.py" "$HOME/.local/bin/ek"
 
 本人要求接入 Codex 时，先核对未占用同名配置，再执行 `codex mcp add engineering-knowledge -- "$(command -v ek)" mcp`，新对话加载。其他支持 stdio 的客户端使用 `ek` 的绝对路径和参数 `mcp`。复用本人已有绑定或登录，不自动注册、不启用同步、不把令牌写进命令或客户端配置。支持 Streamable HTTP 和自定义认证头的客户端也可直连 `https://engineering-knowledge-hub-tbb.wukai9091.chatgpt.site/api/mcp`，用客户端安全存储提供本人的 Bearer 设备令牌。
 
-本机 Skill、CLI 和站点 MCP 的本轮功能版本为 1.1.0。旧客户端可继续发原有请求，旧站点可能不支持 compact 和精读位置，按实际工具定义使用。MCP 默认提供 `knowledge_search`、`knowledge_ask`、`knowledge_read`、`knowledge_history`、`knowledge_status`。只需搜索和精读时，用 `ek mcp --minimal` 仅暴露 `knowledge_search` 和 `knowledge_read`。检索与精读见[团队检索](cloud-query.md)。仅本人库可查询历史，公共库只读当前版。状态仅反映云端。MCP 的只读限制不改变令牌在其他站点接口上的权限。
+本机 Skill 和 CLI 的版本为 1.2.0，站点 MCP 仍为 1.1.0。历史提炼仅由本机 Skill 和 CLI 执行。旧客户端可继续发原有请求，旧站点可能不支持 compact 和精读位置，按实际工具定义使用。MCP 默认提供 `knowledge_search`、`knowledge_ask`、`knowledge_read`、`knowledge_history`、`knowledge_status`。只需搜索和精读时，用 `ek mcp --minimal` 仅暴露 `knowledge_search` 和 `knowledge_read`。检索与精读见[团队检索](cloud-query.md)。仅本人库可查询历史，公共库只读当前版。状态仅反映云端。MCP 的只读限制不改变令牌在其他站点接口上的权限。
 
 ## 版本提醒
 

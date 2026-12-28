@@ -14,6 +14,7 @@ def error(request_id, code, message):
 
 def mcp(config, minimal=False):
     import http.client
+    from handbook import mask_results
     import sync
     import updates
 
@@ -50,15 +51,17 @@ def mcp(config, minimal=False):
                     elif minimal and payload["method"] == "tools/list" and "result" in response:
                         result = response["result"]
                         result["tools"] = [tool for tool in result["tools"] if tool["name"] in visible]
-                    elif (payload["method"] == "tools/call" and binding["server"].rstrip("/") == sync.CLOUD
+                    elif (payload["method"] == "tools/call"
                           and isinstance(response.get("result"), dict) and not response["result"].get("isError")):
                         result = response["result"]
                         data = result.get("structuredContent")
-                        if isinstance(data, dict) and result.get("content") and "updateNotice" not in data:
-                            notice = updates.daily(sync.CLOUD)
-                            if notice:
-                                data["updateNotice"] = notice
-                                result["content"][0]["text"] = json.dumps(data, ensure_ascii=False)
+                        if isinstance(data, dict) and result.get("content"):
+                            mask_results(data)
+                            if binding["server"].rstrip("/") == sync.CLOUD and "updateNotice" not in data:
+                                notice = updates.daily(sync.CLOUD)
+                                if notice:
+                                    data["updateNotice"] = notice
+                            result["content"][0]["text"] = json.dumps(data, ensure_ascii=False)
                 except sync.AuthorizationError:
                     binding = None
                     response = error(request_id, -32001, "登录已失效，请在个人终端运行 ek login --token")
@@ -75,6 +78,9 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例
   ek setup                               预览本地手册和可选配置
+  ek setup --daily                       预览每天本地 17:30 的复盘任务，可指定 HH:MM 或 off
+  ek history                             查看已选工具的历史会话增量，不显示正文
+  ek history --next                      读取下一批待提炼内容，审查后用 --ack 确认进度
   ek doctor                              离线检查本地安装、手册、登录记录、同步和 MCP
   ek check-update                        只读检查 Skill 更新，不安装
   ek local info                          查看本地手册入口
@@ -138,6 +144,9 @@ def main():
     if args.command == "local":
         import handbook as tool
         prog = "ek local"
+    elif args.command == "history":
+        import conversations as tool
+        prog = "ek history"
     elif args.command == "setup":
         import setup as tool
         prog = "ek setup"
