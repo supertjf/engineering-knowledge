@@ -56,6 +56,7 @@ def main():
         prog="ek", description="工程知识管理", allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例
+  ek setup                               检查本机配置，按需初始化手册、规则、CLI 和 MCP
   ek local info                          查看本地手册入口
   ek local show --lines 1:15             读取指定行
   ek login --token                       隐藏输入已有令牌
@@ -91,10 +92,10 @@ def main():
         return mcp(config)
     if args.command == "login" and any(arg not in ("--token", "--no-browser", "-h", "--help") for arg in args.args):
         parser.error("登录参数仅支持 --token 和 --no-browser，令牌需在提示后隐藏输入")
-    local = args.command == "local"
-    script = Path(__file__).resolve().with_name("handbook.py" if local else "sync.py")
+    tools = {"local": "handbook.py", "setup": "setup.py"}
+    script = Path(__file__).resolve().with_name(tools.get(args.command, "sync.py"))
     forwarded = ["--config", args.config] if args.config is not None else []
-    if not local:
+    if args.command not in tools:
         forwarded.append("ask" if args.command == "search" else args.command)
     os.execv(sys.executable, [sys.executable, "-B", str(script), *forwarded, *args.args])
 

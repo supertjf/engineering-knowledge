@@ -12,6 +12,7 @@ chmod u+x scripts/ek.py
 ln -s "$PWD/scripts/ek.py" "$HOME/.local/bin/ek"
 ```
 
+- `ek setup` 只检查本机，按[初始化流程](setup.md)选择手册、全局规则、CLI 和 MCP。对话中的 `$engineering-knowledge init` 使用这个流程。
 - `ek local info`、`ek local show --lines 1:15` 使用本地手册。手册初始化、预览和本地备份恢复分别用 `ek local init`、`ek local preview`、`ek local restore`。指定配置时将 `--config 绝对路径` 放在子命令前。
 - `ek login --token --no-browser` 隐藏输入已有令牌。`ek status` 查看本地绑定，`ek status --remote` 对账。`ek search "发布验收" --scope public` 与 `ek ask` 共用跨库检索，默认范围为本人库和公共库。
 - `ek init`、`ek sync`、`ek pull`、`ek restore --version 2` 先预览云端操作，遵守下方确认流程。其他站点命令和参数沿用 `sync.py`。
@@ -31,7 +32,7 @@ MCP 仅提供 `knowledge_search`、`knowledge_ask`、`knowledge_read`、`knowled
 
 ## 首次同步
 
-收到 `$engineering-knowledge init` 或开启同步请求时，复用或完成[本地手册配置](setup.md)，运行 `python3 -B scripts/sync.py status`。已启用时直接报告账号、范围和待传状态，不重复绑定或授权。有 paused 时先解决账号或授权问题。旧版绑定的 original 为 false 时保留账号、范围和待传记录，暂停自动上传。用下方 preview、push 一次确认原文同步，即使清单没有变化也可完成升级，无需解绑。仅登录、查询状态、普通检索或定时任务不触发初始化。
+仅在本人明确选择开启同步时，复用或完成[本地手册配置](setup.md)，运行 `python3 -B scripts/sync.py status`。已启用时直接报告账号、范围和待传状态，不重复绑定或授权。有 paused 时先解决账号或授权问题。旧版绑定的 original 为 false 时保留账号、范围和待传记录，暂停自动上传。用下方 preview、push 一次确认原文同步，即使清单没有变化也可完成升级，无需解绑。仅登录、查询状态、普通检索或定时任务不触发初始化。
 
 未绑定时直接预览。已有分配的令牌但尚未录入时，先由本人使用 `login --token --no-browser`。没有登录身份时，预览不注册，确认后才凭团队邀请码注册普通用户。
 
