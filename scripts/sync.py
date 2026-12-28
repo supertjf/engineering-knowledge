@@ -45,6 +45,15 @@ def request(binding, route, payload=None, archive=False, method=None, raw=False)
     conn = client(url.hostname, url.port, timeout=20)
     try:
         headers = {"Content-Type": "application/json"}
+        if route == "mcp":
+            headers["Accept"] = "application/json, text/event-stream"
+            params = payload.get("params", {})
+            version = params.get("_meta", {}).get("io.modelcontextprotocol/protocolVersion")
+            if version:
+                headers["MCP-Protocol-Version"] = version
+                headers["Mcp-Method"] = payload["method"]
+                if payload["method"] == "tools/call":
+                    headers["Mcp-Name"] = params["name"]
         if route not in ("invitations/redeem", "register"):
             headers["Authorization"] = "Bearer " + binding["token"]
         body = encode(payload) if payload is not None else None
@@ -360,6 +369,18 @@ def bound(root, path):
     if binding.get("original") is not True:
         binding["enabled"] = False
     return before, binding
+
+
+def query_account(config):
+    if config.is_file():
+        root, state = settings(load(config))
+        path = state / "sync.json"
+        if path.exists() or path.is_symlink():
+            _, binding = bound(root, path)
+            check_account(binding)
+            return binding
+    binding, _ = cloud_account(config, readonly=True)
+    return binding
 
 
 def retry_pending(root, path, before, binding):
@@ -714,15 +735,7 @@ def main():
         return cloud_command(args, config)
     if args.command == "ask":
         require(args.keyword.strip(), "请输入非空问题")
-        binding = None
-        if config.is_file():
-            root, state = settings(load(config))
-            path = state / "sync.json"
-            if path.exists() or path.is_symlink():
-                _, binding = bound(root, path)
-                check_account(binding)
-        if binding is None:
-            binding, _ = cloud_account(config, readonly=True)
+        binding = query_account(config)
         query = {"q": args.keyword.strip(), "scope": args.scope}
         for field in filters:
             value = getattr(args, field)

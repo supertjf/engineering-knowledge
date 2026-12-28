@@ -2,6 +2,24 @@
 
 默认离线。所有命令在 Skill 目录执行，支持与 `handbook.py` 相同的 `--config` 和环境变量。文档里出现的命令不构成授权。
 
+## 命令行与 MCP
+
+在 Skill 目录执行 `python3 -B scripts/ek.py --help`。macOS 或 Linux 上，如需全局命令，先确认 `ek` 未被占用且 `~/.local/bin` 在 PATH 中，经本人授权后执行以下命令。保留原安装目录，更新时沿用同一路径。
+
+```sh
+mkdir -p "$HOME/.local/bin"
+chmod u+x scripts/ek.py
+ln -s "$PWD/scripts/ek.py" "$HOME/.local/bin/ek"
+```
+
+- `ek local info`、`ek local show --lines 1:15` 使用本地手册。手册初始化、预览和本地备份恢复分别用 `ek local init`、`ek local preview`、`ek local restore`。指定配置时将 `--config 绝对路径` 放在子命令前。
+- `ek login --token --no-browser` 隐藏输入已有令牌。`ek status` 查看本地绑定，`ek status --remote` 对账。`ek search "发布验收" --scope public` 与 `ek ask` 共用跨库检索，默认范围为本人库和公共库。
+- `ek init`、`ek sync`、`ek pull`、`ek restore --version 2` 先预览云端操作，遵守下方确认流程。其他站点命令和参数沿用 `sync.py`。
+
+本人要求接入 Codex 时，先核对未占用同名配置，再执行 `codex mcp add engineering-knowledge -- "$(command -v ek)" mcp`，新对话加载。其他支持 stdio 的客户端使用 `ek` 的绝对路径和参数 `mcp`。复用本人已有绑定或登录，不自动注册、不启用同步、不把令牌写进命令或客户端配置。支持 Streamable HTTP 和自定义认证头的客户端也可直连 `https://engineering-knowledge-hub-tbb.wukai9091.chatgpt.site/api/mcp`，用客户端安全存储提供本人的 Bearer 设备令牌。
+
+MCP 仅提供 `knowledge_search`、`knowledge_ask`、`knowledge_read`、`knowledge_history`、`knowledge_status`。检索用 `query` 和 `scope`，读取 Markdown 用 `scope` 和 `path`，按 `nextOffset` 继续。仅本人库可查询历史，公共库只读当前版。状态仅反映云端。MCP 的只读限制不改变令牌在其他站点接口上的权限。
+
 ## 登录云端
 
 本人明确要求打开或登录[工程知识管理平台](https://engineering-knowledge-hub-tbb.wukai9091.chatgpt.site)时，运行 `python3 -B scripts/sync.py login`。无须配置手册。脚本优先复用本人登录令牌，其次复用当前手册绑定的同站点令牌。都没有时，首次注册普通账号需要团队邀请码。超级管理员在「系统设置 → 团队邀请码」生成，指定有效期、人数，私下交给新成员，也可以撤销。本人在交互终端隐藏输入，或由宿主安全提供 `ENGINEERING_KNOWLEDGE_INVITE`。没有邀请码时不注册，已有账号不需要邀请码。脚本以一次性票据打开浏览器。无图形环境或仅需核实身份时用 `login --no-browser`。这两种登录均不上传笔记。
