@@ -1,6 +1,6 @@
 ---
 name: engineering-knowledge
-description: 检索 Obsidian 或 Markdown 工程手册，提炼研发知识、审查增量，按本人确认的条目备份、更新与恢复。支持初始化工程知识库、团队邀请码与设备令牌、原文增量同步、双向同步、换机拉取、历史恢复、跨库检索与团队问答。仓库内部组件索引和模块记忆由项目自己的规则管理。
+description: 检索 Obsidian 或 Markdown 工程手册，在获准的研发任务中按需主动查公共库。提炼研发知识、审查增量，按本人确认的条目备份、更新与恢复。支持初始化工程知识库、团队邀请码与设备令牌、原文增量同步、双向同步、换机拉取、历史恢复、跨库检索与团队问答。仓库内部组件索引和模块记忆由项目自己的规则管理。
 ---
 
 # 工程知识管理
@@ -10,7 +10,7 @@ description: 检索 Obsidian 或 Markdown 工程手册，提炼研发知识、�
 | 需求 | 模式 | 指引 |
 | --- | --- | --- |
 | `init`、初始化 Skill、首次配置、换库或明确新建 | init | [配置手册](references/setup.md) |
-| 查工程背景、跨仓契约、历史验收 | query | [按需检索](references/query.md) |
+| 查工程背景、功能开发、技术方案、故障排查、跨仓联调、发布验收 | query | [按需检索](references/query.md) |
 | 从本次工作、指定对话或资料提炼建议 | collect | [提炼知识](references/collect.md) |
 | 跨任务增量检查、冲突审查、计划任务 | review | [审查知识](references/review.md) |
 | 本人确认具体提案或要求恢复本地备份 | apply | [受控写入](references/apply.md) |
