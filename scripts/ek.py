@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+import handbook
 
 
 def error(request_id, code, message):
@@ -87,6 +88,8 @@ def main():
   ek local context                       查看精简导航和同步状态
   ek local search "发布" [文件.md]       查指定文档，默认查入口，支持 --limit 和 --verbose
   ek local show --lines 1:15             读取指定行
+  ek login                               复用登录，首次免邀请码创建个人账号
+  ek login --invite                      隐藏输入邀请码，加入团队或注册团队成员
   ek login --token                       隐藏输入已有令牌
   ek status --remote                     核对本地与云端状态
   ek search "发布验收" --scope public    云端检索，默认 3 条，支持 --limit 和 --verbose
@@ -119,7 +122,6 @@ def main():
         import updates
         return updates.main(sync.CLOUD, args.args)
     if args.command == "mcp":
-        import handbook
         command = argparse.ArgumentParser(prog="ek mcp", description="通过标准输入输出连接只读 MCP，复用已有登录身份",
                                           allow_abbrev=False)
         command.add_argument("--minimal", action="store_true", help="仅提供 knowledge_search 和 knowledge_read")
@@ -138,8 +140,8 @@ def main():
             parser.error("请使用绝对路径或 ~/ 路径")
         print(setup.encode(setup.doctor(config)).decode(), end="")
         return
-    if args.command == "login" and any(arg not in ("--token", "--no-browser", "-h", "--help") for arg in args.args):
-        parser.error("登录参数仅支持 --token 和 --no-browser，令牌需在提示后隐藏输入")
+    if args.command == "login" and any(arg not in ("--token", "--invite", "--no-browser", "-h", "--help") for arg in args.args):
+        parser.error("登录参数仅支持 --token、--invite 和 --no-browser，令牌或邀请码需在提示后隐藏输入")
     forwarded = ["--config", args.config] if args.config is not None else []
     if args.command == "local":
         import handbook as tool

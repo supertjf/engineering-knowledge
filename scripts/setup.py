@@ -18,6 +18,7 @@ from handbook import DEFAULT, SKILL, absolute, document, encode, load, read, req
 HOME = Path.home()
 CODEX = absolute(os.environ.get("CODEX_HOME", "~/.codex"))
 EK = SKILL / "scripts/ek.py"
+CLI = HOME / ".local/bin" / ("ek.cmd" if os.name == "nt" else "ek")
 NAME = "engineering-knowledge"
 DAILY_DEFAULT = "17:30"
 RULE = """<!-- CODEX_OBSIDIAN_START -->
@@ -36,11 +37,18 @@ PREVIOUS_RULE = """<!-- CODEX_OBSIDIAN_START -->
 <!-- CODEX_OBSIDIAN_END -->
 """
 SCOPES = ("global", "projects", "manual")
-COLLECT_RULE = """<!-- EK_COLLECT_START -->
+PREVIOUS_COLLECT_RULE = """<!-- EK_COLLECT_START -->
 ## 工程知识沉淀
 
 - 主对话完成研发任务且有可复用的新结论时，在 engineering-knowledge 的 Skill 目录运行 `python3 -B scripts/setup.py --check-collect`，每个涉及的项目追加一次 `--project "项目根目录绝对路径"`。仅当返回 eligible=true 时按 collect 提炼当前任务，无法核实时跳过。遵守本人限制和「不记录本次」，排除隐私和密钥，子任务和定时任务不触发。
 - 仅在对话中列出有增量的建议，不回扫历史，不自动写入或上传。本人逐项确认后才可在该对话中按 apply 备份、更新并复核。
+<!-- EK_COLLECT_END -->
+"""
+COLLECT_RULE = """<!-- EK_COLLECT_START -->
+## 工程知识沉淀
+
+- 研发主对话收尾时，有可复用的新结论才运行 `ek setup --check-collect`。未启用 ek 时在 engineering-knowledge 的 Skill 目录用已验证的 Python 执行 `-B scripts/setup.py --check-collect`。每个涉及的项目追加一次 `--project "项目根目录绝对路径"`。仅当 eligible=true 时按 collect 对当前任务提出增量建议，无法核实时跳过。遵守本人限制和「不记录本次」，排除隐私和密钥，子任务和定时任务不触发。
+- 仅上述主动收尾不回扫历史。初始化已确认的历史来源、本人明确要求的历史提炼和续扫按 collect 的历史提炼流程执行，不因收尾规则关闭来源。建议只在对话中列出，不自动写入或上传。本人逐项确认后才可在该对话中按 apply 备份、更新并复核。
 <!-- EK_COLLECT_END -->
 """
 
@@ -57,9 +65,10 @@ def rule_status(config, root, agents):
     text = (before or b"").decode("utf-8")
     newline = "\r\n" if "\r\n" in text else "\n"
     other = text
-    for rule in (RULE, PREVIOUS_RULE, COLLECT_RULE):
+    for rule in (RULE, PREVIOUS_RULE, COLLECT_RULE, PREVIOUS_COLLECT_RULE):
         other = other.replace(rule.replace("\n", newline), "", 1)
-    if "CODEX_OBSIDIAN_" in other or "EK_COLLECT_" in other or NAME in other.lower():
+    if (text.count("<!-- EK_COLLECT_START -->") > 1 or "CODEX_OBSIDIAN_" in other
+            or "EK_COLLECT_" in other or NAME in other.lower()):
         return "已有相关规则或标记，保留现状", None
     return None, before
 
@@ -83,6 +92,25 @@ def vaults():
         return None
 
 
+def windows_launcher():
+    python, script = (str(path).replace("%", "%%") for path in (sys.executable, EK))
+    return ('@setlocal DisableDelayedExpansion\r\n'
+            '@set "EK_CP="\r\n'
+            '@for /f "tokens=2 delims=:" %%i in (\'chcp\') do @set "EK_CP=%%i"\r\n'
+            '@chcp 65001 >nul\r\n'
+            f'@"{python}" -X utf8 -B "{script}" %*\r\n'
+            '@set "EK_STATUS=%ERRORLEVEL%"\r\n'
+            '@if defined EK_CP chcp %EK_CP% >nul\r\n'
+            '@exit /b %EK_STATUS%\r\n').encode()
+
+
+def own_cli(path):
+    if os.name == "nt":
+        return (path.resolve() == CLI and not path.is_symlink() and path.is_file()
+                and path.stat().st_nlink == 1 and read(path) == windows_launcher())
+    return path.resolve() == EK
+
+
 def mcp_command(config):
     command = [sys.executable, "-B", str(EK)]
     if config != absolute(DEFAULT):
@@ -104,7 +132,7 @@ def mcp_status(codex, command):
     transport = server["transport"]
     if server["enabled"] and transport["type"] == "stdio":
         exe, args = transport["command"], transport["args"]
-        if Path(exe).resolve() == EK:
+        if Path(exe).resolve() == EK or own_cli(Path(exe)):
             expected = command[3:]
         elif exe == command[0]:
             expected = command[1:]
@@ -123,18 +151,20 @@ def doctor(config):
     files = ("SKILL.md", "references/query.md", "references/cloud-query.md", "references/setup.md",
              "references/sync.md", "scripts/ek.py", "scripts/links.py", "scripts/handbook.py",
              "scripts/setup.py", "scripts/sync.py", "scripts/updates.py", "scripts/conversations.py")
-    result = {"version": VERSION, "skill": "已安装" if all((SKILL / p).is_file() for p in files) else "安装不完整，请核对安装目录"}
+    result = {"version": VERSION, "python": sys.executable, "cli_script": str(EK),
+              "skill": "已安装" if all((SKILL / p).is_file() for p in files) else "安装不完整，请核对安装目录"}
     cli = shutil.which("ek")
-    if cli:
-        result["cli"] = "已启用" if Path(cli).resolve() == EK else "PATH 指向其他 ek，请核对安装路径"
-    elif (HOME / ".local/bin/ek").resolve() == EK:
-        result["cli"] = "请核对 ~/.local/bin 的 PATH 和脚本执行权限"
+    if cli and own_cli(Path(cli)):
+        result.update(cli="已启用", cli_path=str(Path(cli).absolute()))
+    elif cli:
+        result["cli"] = "PATH 指向其他 ek，请核对安装路径"
+    elif own_cli(CLI):
+        result.update(cli="请核对 ~/.local/bin 的 PATH 和脚本执行权限", cli_path=str(CLI))
     else:
-        result["cli"] = "未启用，可用 python3 -B scripts/ek.py"
+        result["cli"] = "未启用，可用 python 指定的解释器运行 cli_script"
     login = sync.LOGIN
-    if login.is_symlink() or (login.exists() and (not login.is_file() or login.stat().st_mode & 0o777 != 0o600
-                                                 or login.stat().st_nlink != 1)):
-        result["login"] = "登录文件异常，请检查文件类型、链接和 600 权限"
+    if login.is_symlink() or (login.exists() and not sync.private_file(login)):
+        result["login"] = "登录文件异常，请检查文件类型、链接和访问权限"
     else:
         result["login"] = "有登录记录，未联网验证" if login.exists() else "无独立登录记录，已有同步绑定可复用"
     result.update(handbook="未配置，本地使用请运行 ek setup", sync="未绑定")
@@ -178,7 +208,7 @@ def main(prog=None):
     parser.add_argument("--history", nargs="+", choices=(*conversations.SOURCES, "none"),
                         help="首次默认 codex，按工具全量提炼本机会话，后续增量。传完整名单，none 关闭")
     parser.add_argument("--daily", nargs="?", const=DAILY_DEFAULT, metavar="HH:MM|off",
-                        help="生成宿主定时复盘任务，默认每天本地 17:30，off 关闭")
+                        help="保存每日复盘偏好并生成待宿主执行的参数，默认每天本地 17:30，off 关闭")
     parser.add_argument("--project", action="append", default=[], help="项目根目录的绝对路径，可重复")
     parser.add_argument("--cli", action="store_true", help="在 ~/.local/bin 启用 ek")
     parser.add_argument("--mcp", action="store_true", help="向 Codex 注册只读 MCP")
@@ -202,7 +232,8 @@ def main(prog=None):
     require(args.vault or not (args.create or args.root or args.entry), "新配置请同时指定 --vault")
     require(not (args.vault and config.exists()), "已有配置请省略手册参数，换库请指定独立配置")
     actions = []
-    plan = {"config": str(config), "saved_login": sync.LOGIN.is_file(), "sync": "未绑定", "actions": actions,
+    plan = {"config": str(config), "python": sys.executable, "cli_script": str(EK),
+            "saved_login": sync.LOGIN.is_file(), "sync": "未绑定", "actions": actions,
             "collect_choices": SCOPES, "collection": None}
     checks = {}
     agents = CODEX / "AGENTS.md"
@@ -239,7 +270,8 @@ def main(prog=None):
                     bool(projects) and all(p in current["projects"] for p in projects))
             if allowed:
                 blocked, existing = rule_status(config, root, agents)
-                allowed = not blocked and COLLECT_RULE.encode() in (existing or b"").replace(b"\r\n", b"\n")
+                allowed = not blocked and any(rule.encode() in (existing or b"").replace(b"\r\n", b"\n")
+                                              for rule in (COLLECT_RULE, PREVIOUS_COLLECT_RULE))
             return {"eligible": allowed}
         history_file = state / "history.json"
         history_before = read(history_file)
@@ -261,6 +293,7 @@ def main(prog=None):
             daily = json.loads(daily_before)
             require(daily["entry"] == str(entry), "定时配置属于其他手册")
             plan["daily"] = daily["time"]
+            plan["daily_status"] = "仅保存偏好，宿主任务状态未核实"
         if args.daily is not None:
             sources = plan.get("requested_history", plan["history_sources"])
             require(args.daily == "off" or sources, "启用定时复盘前请选择历史来源")
@@ -268,7 +301,7 @@ def main(prog=None):
             checks["daily"] = sha(daily_before)
             checks["history"] = sha(history_before)
             actions.append("保存关闭选择，已存在的任务需由宿主暂停" if args.daily == "off" else
-                           f"生成每天本地时间 {args.daily} 的只读复盘任务，需宿主调度，不写手册或上传")
+                           f"保存每天本地时间 {args.daily} 的只读复盘偏好，需宿主调度，不写手册或上传")
         data = read(entry)
         if data is not None:
             data.decode("utf-8-sig")
@@ -305,9 +338,10 @@ def main(prog=None):
             newline = b"\r\n" if b"\r\n" in content else b"\n"
             query = RULE.encode().replace(b"\n", newline)
             collect = COLLECT_RULE.encode().replace(b"\n", newline)
+            previous = PREVIOUS_COLLECT_RULE.encode().replace(b"\n", newline)
             after = content
-            if args.collect == "manual" and collect in content:
-                prefix, _, suffix = content.partition(collect)
+            if args.collect == "manual" and (collect in content or previous in content):
+                prefix, _, suffix = content.partition(previous if previous in content else collect)
                 if prefix.endswith(newline * 2):
                     prefix = prefix[:-len(newline)]
                 after = prefix + suffix
@@ -317,8 +351,12 @@ def main(prog=None):
                 additions.append(query)
                 actions.append("追加全局查询规则")
             if args.collect in ("global", "projects") and collect not in content:
-                additions.append(collect)
-                actions.append("追加任务结束时的沉淀建议规则")
+                if previous in content:
+                    after = content.replace(previous, collect, 1)
+                    actions.append("更新原版收尾规则，区分主动建议和历史提炼")
+                else:
+                    additions.append(collect)
+                    actions.append("追加任务结束时的沉淀建议规则")
             if additions:
                 if after:
                     after += newline if after.endswith(b"\n") else newline * 2
@@ -330,24 +368,24 @@ def main(prog=None):
             if save_collection:
                 actions.append("保存沉淀范围")
 
-    link = HOME / ".local/bin/ek"
     if args.cli:
         current = shutil.which("ek")
-        plan["cli"] = str(link)
-        plan["bin_on_path"] = link.parent.resolve() in {Path(p).resolve() for p in os.get_exec_path()}
-        if os.name != "posix":
-            plan["cli"] = "请使用 python -B scripts/ek.py"
-        elif current and Path(current).resolve() != EK:
+        plan["cli"] = str(CLI)
+        plan["bin_on_path"] = CLI.parent.resolve() in {Path(p).resolve() for p in os.get_exec_path()}
+        if current and not own_cli(Path(current)):
             plan["cli"] = "PATH 中的 ek 已被占用，保留现状"
-        elif current or (link.is_symlink() and link.resolve() == EK):
-            plan["cli"] = str(current or link)
-            if not os.access(EK, os.X_OK):
+        elif current or own_cli(CLI):
+            plan["cli"] = str(current or CLI)
+            if os.name == "posix" and not os.access(EK, os.X_OK):
                 actions.append("启用脚本执行权限")
-        elif link.exists() or link.is_symlink():
+        elif CLI.exists() or CLI.is_symlink():
             plan["cli"] = "同名文件已存在，保留现状"
+        elif os.name == "nt":
+            require(CLI.parent.resolve() == CLI.parent, "请使用独立的 CLI 目录")
+            checks["launcher"] = sha(windows_launcher())
+            actions.append("安装 ek.cmd")
         else:
             actions.append("安装 ek")
-        checks["ek"] = str(EK)
 
     if args.mcp:
         codex = shutil.which("codex")
@@ -377,11 +415,13 @@ def main(prog=None):
                                               else datetime.now(timezone.utc).isoformat())
             write(daily_file, encode(choice_daily), daily_before)
         plan["daily"] = args.daily
+        plan["daily_status"] = "仅保存偏好，宿主任务状态未核实"
         task = {"name": entry.stem + "每日复盘 " + sha(os.fsencode(entry))[:8],
                 "action": "pause" if args.daily == "off" else "ensure"}
         if args.daily != "off":
-            command = shlex.join([sys.executable, "-B", str(EK), "--config", str(config),
-                                  "history", "--daily", args.daily])
+            parts = [sys.executable, "-B", str(EK), "--config", str(config), "history", "--daily", args.daily]
+            command = ("使用 PowerShell 执行以下命令\n& " + " ".join("'" + p.replace("'", "''") + "'" for p in parts)
+                       if os.name == "nt" else shlex.join(parts))
             task.update(time=args.daily, timezone="local", frequency="daily",
                         prompt=f"使用 $engineering-knowledge review 按每日复盘指引执行只读审查。\n{command}\n"
                                "按上次完整审查时间检查已选来源，按 next_page 翻页。任务关闭或时间变化时停止。"
@@ -395,11 +435,13 @@ def main(prog=None):
     if save_collection:
         write(preference, encode(choice), saved)
         plan["collection"] = choice
-    if "安装 ek" in actions or "启用脚本执行权限" in actions:
+    if "安装 ek.cmd" in actions:
+        write(CLI, windows_launcher(), None)
+    elif "安装 ek" in actions or "启用脚本执行权限" in actions:
         EK.chmod(EK.stat().st_mode | 0o100)
         if "安装 ek" in actions:
-            link.parent.mkdir(parents=True, exist_ok=True)
-            link.symlink_to(EK)
+            CLI.parent.mkdir(parents=True, exist_ok=True)
+            CLI.symlink_to(EK)
     if "注册只读 MCP" in actions:
         CODEX.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(mcp_status(codex, command) == "未注册", "MCP 状态已变化，请重新检查")

@@ -11,6 +11,10 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 from links import issues
 
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(encoding="utf-8")
+
 SKILL = Path(__file__).resolve().parents[1]
 DEFAULT = "~/.config/engineering-knowledge/config.json"
 
@@ -123,19 +127,24 @@ def sync_status(root, state):
         return {"enabled": False, "paused": True, "error": "请核对本地同步授权与文件权限"}
 
 
-def write(path, data, before):
+def write(path, data, before, *, private=False):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if data is None:
         require(read(path) == before, f"删除前文件发生变化 {path.name}")
         path.unlink()
         return
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        temp = Path(f.name)
-        f.write(data)
+    f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(f.name)
     try:
+        with f:
+            if private and os.name == "nt":
+                from win_acl import restrict
+                restrict(temp)
+            f.write(data)
         require(read(path) == before, f"写入前文件发生变化 {path.name}")
         if before is not None:
-            temp.chmod(path.stat().st_mode & 0o777)
+            if not private or os.name != "nt":
+                temp.chmod(path.stat().st_mode & 0o777)
             os.replace(temp, path)
         else:
             os.link(temp, path)
@@ -240,11 +249,26 @@ def change(args, cfg, root, state):
     require(history.get("knowledge_root", str(root)) == str(root), "维护进度属于其他知识库")
     runs = history["runs"]
     entry = document(root, cfg["entry"])
+    proposal = None
     if args.command == "restore":
         key, old, new, records = restore(root, state, args.version, runs)
         require(all(data is not None or not (root / n).samefile(entry) for n, data in new.items()), "不能移除当前入口")
     else:
-        plan = json.load(sys.stdin)
+        plan = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+        proposal = sha(json.dumps([str(root), str(state), cfg["entry"], sorted(set(args.check)), plan],
+                                  ensure_ascii=False, sort_keys=True).encode())
+        if args.command == "preview":
+            require((args.select is None) == (args.proposal is None), "部分预览须同时提供 --select 和原提案 --proposal")
+            if args.proposal is not None:
+                require(args.proposal == proposal, "原提案指纹不匹配，请核对批次、原文及检查范围")
+            selection = args.select
+        else:
+            selection = args.confirm.partition(":")[2]
+        if selection is not None:
+            ids = selection.split(",")
+            items = [item for item in plan["items"] if str(item["id"]) in ids]
+            require([str(item["id"]) for item in items] == ids, "请按原提案顺序指定已确认的编号")
+            plan["items"] = items
         key, old, new, records = prepare(root, entry, plan, runs)
     require(len({os.path.normcase(str(document(root, n))).casefold() for n in old}) == len(old), "同一文件请使用统一大小写")
     require(all(old[n] != new[n] for n in old), "存在没有实际修改的文件")
@@ -255,9 +279,14 @@ def change(args, cfg, root, state):
     baseline = issues(root, scope, {})
     expected = issues(root, scope, {n: b.decode() if b is not None else None for n, b in new.items()})
     require(not expected - baseline, f"出现新失效链接 {sorted(expected - baseline)}")
-    digest = sha(encode([str(root), str(state), key, files, records, scope]))
+    proof = [str(root), str(state), key, files, records, scope]
+    if proposal:
+        proof.append(proposal)
+    digest = sha(encode(proof))
     report = {"confirm": key, "digest": digest, "files": files, "items": records, "existing_link_issues": len(expected)}
-    if args.command == "preview" or args.command == "restore" and args.confirm is None:
+    if args.command == "preview":
+        return dict(report, proposal=proposal)
+    if args.command == "restore" and args.confirm is None:
         return report
     require(args.confirm == key and args.digest == digest, "确认范围或预览指纹不匹配")
     version = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -325,6 +354,9 @@ def main(prog=None):
     for mode in ("preview", "apply", "restore"):
         sub = commands.add_parser(mode)
         sub.add_argument("--check", action="append", default=[], help="额外核对的引用文档，可重复")
+        if mode == "preview":
+            sub.add_argument("--select", help="从完整提案中按原顺序选取已确认编号，如 1,3")
+            sub.add_argument("--proposal", help="部分预览时校验首次预览的完整提案指纹")
         if mode == "restore":
             sub.add_argument("version")
         if mode == "apply":

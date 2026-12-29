@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import stat
 import sys
 import unicodedata
 import webbrowser
@@ -28,7 +29,8 @@ LOGIN = Path.home() / ".config/engineering-knowledge/site-login.json"
 ATTACHMENTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"}
 EXCLUDED = {"backup", "backups", "node_modules", "dist", "build", "vendor", "src", "scripts", "logs", "备份", "聊天"}
 WARNING = ("授权范围内的笔记按原文同步，不脱敏、不按内容或敏感词筛选。账号、验证码等原文会保留在云端历史中。"
-           "超级管理员和管理员可查看、搜索并整库下载。确认后同步本次清单，后续 apply 自动同步完整变更文件和已托管删除，失败项在下次 apply 时重试。")
+           "本站个人库仅本人可见，提交共享的文档可由管理员审核。自建站点按其权限规则处理。"
+           "确认后同步本次清单，后续 apply 自动同步完整变更文件和已托管删除，失败项在下次 apply 时重试。")
 
 
 class AuthorizationError(ValueError):
@@ -93,7 +95,12 @@ def request(binding, route, payload=None, archive=False, method=None, raw=False)
         if route == "invitations/redeem":
             require(response.status != 403, "邀请无效、已使用、已过期或已被撤销")
         if route == "register":
-            require(response.status not in (400, 403, 409), "邀请码无效、过期、用尽或注册已关闭，请联系超级管理员")
+            require(response.status not in (400, 403, 409), "请核对邀请码、注册开关和人数限制" if "invite" in payload
+                    else "个人注册未开放或人数已满，请联系站点管理员")
+        if route == "join":
+            require(response.status not in (400, 403, 409), "邀请码不可用、人数已满或账号已加入团队")
+        if response.status == 403 and (route.startswith("libraries/public") or route.startswith("search?")):
+            raise ValueError("无权访问该知识库。团队公共库需要先加入团队，请使用 ek login --invite")
         if response.status == 401:
             last_session = None
             raise AuthorizationError("令牌无效或账号已停用，请核实授权")
@@ -150,11 +157,22 @@ def prompt_token(invite=False):
     return token
 
 
-def cloud_account(config, manual=False, register=False, new_only=False, readonly=False):
+def private_file(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return False
+    if os.name == "nt":
+        from win_acl import is_private
+        return not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT and is_private(path)
+    return info.st_uid == os.getuid() and info.st_mode & 0o777 == 0o600
+
+
+def cloud_account(config, manual=False, register=False, new_only=False, readonly=False, invite=False):
+    if os.path.lexists(LOGIN):
+        require(private_file(LOGIN), "登录文件必须为本人独立的私密文件，请核对 Windows ACL 或 600 权限")
     before = read(LOGIN)
     saved = None
     if before is not None:
-        require(LOGIN.stat().st_mode & 0o777 == 0o600 and LOGIN.stat().st_nlink == 1, "登录文件必须独立且权限为 600")
         saved = json.loads(before)
         require(isinstance(saved, dict) and saved.get("server") == CLOUD, "登录文件与站点不匹配")
     elif config.is_file():
@@ -174,18 +192,18 @@ def cloud_account(config, manual=False, register=False, new_only=False, readonly
         token = saved["token"]
     else:
         require(register, "尚未登录云端，请先运行 sync.py login")
-        invite = prompt_token(invite=True)
+        registration = {"invite": prompt_token(invite=True)} if invite else {}
         lock = LOGIN.with_suffix(".lock")
         lock.mkdir(mode=0o700, parents=True)
         try:
             require(read(LOGIN) is None, "登录状态已变化，请重试")
-            result = request({"server": CLOUD}, "register", {"invite": invite})
+            result = request({"server": CLOUD}, "register", registration)
             token, new = result["token"], result["user"]
             require(new["role"] == "member" and new["active"] and type(new["id"]) is int
                     and re.fullmatch(r"[\w-]{43}", token, re.ASCII), "站点返回的注册信息无效")
             user_id = new["id"]
             before = encode({"server": CLOUD, "token": token, "userId": user_id})
-            write(LOGIN, before, None)
+            write(LOGIN, before, None, private=True)
         finally:
             lock.rmdir()
     require(re.fullmatch(r"[\w-]{43}", token, re.ASCII), "云端令牌格式不正确")
@@ -193,6 +211,9 @@ def cloud_account(config, manual=False, register=False, new_only=False, readonly
     user = session_user(auth)
     require(user and user["active"] and type(user["id"]) is int, "令牌无效或账号已停用，请联系超级管理员")
     require(user_id is None or user_id == user["id"], "令牌属于其他账号，已保留原身份")
+    if invite and saved is not None and not user.get("team"):
+        user = request(auth, "join", {"invite": prompt_token(invite=True)})["user"]
+        require(user["id"] == user_id and user["team"], "加入团队后账号未核实")
     auth["userId"] = user["id"]
     if manual and config.is_file():
         root, state = settings(load(config))
@@ -206,16 +227,16 @@ def cloud_account(config, manual=False, register=False, new_only=False, readonly
                 if binding.pop("paused", None) and binding.get("original") is True:
                     binding["enabled"] = True
                 if encode(binding) != prior:
-                    write(path, encode(binding), prior)
+                    write(path, encode(binding), prior, private=True)
     if not readonly and encode(auth) != before:
         require(before is not None or not LOGIN.with_suffix(".lock").exists(), "正在注册，请稍后再试")
-        write(LOGIN, encode(auth), before)
+        write(LOGIN, encode(auth), before, private=True)
     return auth, user
 
 
 def cloud_command(args, config):
     login = args.command == "login"
-    auth, user = cloud_account(config, manual=login and args.token, register=login)
+    auth, user = cloud_account(config, manual=login and args.token, register=login, invite=login and args.invite)
     if not login:
         user = request(auth, "profile", {"name": args.name.strip()}, method="PATCH")["user"]
         status = "已更新显示名称"
@@ -226,7 +247,8 @@ def cloud_command(args, config):
         require(re.fullmatch(r"[\w-]{43}", ticket, re.ASCII), "登录票据格式错误")
         require(webbrowser.open(CLOUD + "/#skill-login=" + ticket), "无法打开浏览器，已保留账号，请在图形环境重试")
         status = "已请求浏览器登录"
-    return {"status": status, "server": CLOUD, "username": user["username"], "role": user["role"]}
+    return {"status": status, "server": CLOUD, "username": user["username"], "role": user["role"],
+            "team": user.get("team")}
 
 
 def selected(name, binding):
@@ -335,7 +357,7 @@ def transfer(root, path, before, binding, confirm=None, replace=False, retry=Fal
     for name in summary["skipped"]:
         review[name] = "文件已改变、缺失或为符号链接，请核对后手动同步"
     if not update:
-        write(path, encode(binding), before)
+        write(path, encode(binding), before, private=True)
         return summary
     require(version is None or summary["version"] == version, "云端版本已变化，请重新对账")
     contents, local, removed, paths = update
@@ -355,7 +377,7 @@ def transfer(root, path, before, binding, confirm=None, replace=False, retry=Fal
         binding.update(enabled=True, original=True)
         binding["pending"] = {paths[k]: digest for k, digest in local.items()}
         before = encode(binding)
-        write(path, before, None)
+        write(path, before, None, private=True)
     changed = [k for k in summary["changed"] if k not in conflicts]
     deleted = [k for k in summary["deleted"] if k not in conflicts]
     batches = [{"deleted": deleted, "files": []}]
@@ -376,7 +398,7 @@ def transfer(root, path, before, binding, confirm=None, replace=False, retry=Fal
             binding.setdefault("attempted", {}).update({f["path"]: local[f["path"]] for f in batch["files"]})
             binding["attempted"].update(dict.fromkeys(batch["deleted"], "absent"))
             saved = encode(binding)
-            write(path, saved, before)
+            write(path, saved, before, private=True)
             before = saved
         require(read(path) == before, "同步授权已变动")
         summary["version"] = request(binding, "libraries/me/sync", batch)["version"]
@@ -389,7 +411,7 @@ def transfer(root, path, before, binding, confirm=None, replace=False, retry=Fal
                     binding["tracked"][name] = digest
                 binding["pending"].pop(paths[name], None)
             saved = encode(binding)
-            write(path, saved, before)
+            write(path, saved, before, private=True)
             before = saved
     for name in (local.keys() | set(removed)) - conflicts:
         binding.get("attempted", {}).pop(name, None)
@@ -404,15 +426,15 @@ def transfer(root, path, before, binding, confirm=None, replace=False, retry=Fal
             binding["tracked"].pop(name, None)
     binding.update(enabled=True, original=True)
     binding.pop("paused", None)
-    write(path, encode(binding), before)
+    write(path, encode(binding), before, private=True)
     return {"status": "部分文件冲突，请人工比对" if conflicts else "同步完成",
             "username": binding["username"], "version": summary["version"], "changed": changed,
             "deleted": deleted, "skipped": summary["skipped"], "conflicts": sorted(conflicts)}
 
 
 def bound(root, path):
+    require(path.exists() and private_file(path), "未绑定站点或授权文件权限异常，请核对 Windows ACL 或 600 权限")
     before = read(path)
-    require(before and not path.stat().st_mode & 0o077, "未绑定站点或授权文件权限不是 600")
     binding = json.loads(before)
     require(binding["root"] == str(root), "该授权属于其他知识库")
     if binding.get("original") is not True:
@@ -443,7 +465,7 @@ def retry_pending(root, path, before, binding):
             binding.get("review", {}).pop(name, None)
     if len(pending) != count:
         saved = encode(binding)
-        write(path, saved, before)
+        write(path, saved, before, private=True)
         before = saved
     if not pending:
         return {"status": "没有待传文件", "skipped": []}
@@ -454,7 +476,7 @@ def retry_pending(root, path, before, binding):
         if saved.get("token") == binding["token"]:
             saved["enabled"] = False
             saved["paused"] = str(error)
-            write(path, encode(saved), current)
+            write(path, encode(saved), current, private=True)
         return {"status": str(error) + "，已暂停自动同步", "skipped": []}
 
 
@@ -477,10 +499,10 @@ def after_apply(root, state, files):
             pending[name] = item["after"]
         if not pending:
             if skipped:
-                write(path, encode(binding), before)
+                write(path, encode(binding), before, private=True)
             return {"status": "没有可自动同步的文件", "skipped": skipped}
         saved = encode(binding)
-        write(path, saved, before)
+        write(path, saved, before, private=True)
         result = retry_pending(root, path, saved, binding)
         result["skipped"].extend(skipped)
         return result
@@ -519,7 +541,7 @@ def join(root, path, binding, invite_path):
                 and type(user["id"]) is int and re.fullmatch(r"[\w-]{43}", token, re.ASCII), "邀请与账号不匹配")
         binding.update(userId=user["id"], token=token)
         before = encode(binding)
-        write(path, before, None)
+        write(path, before, None, private=True)
     finally:
         lock.rmdir()
     return transfer(root, path, before, binding, first=first)
@@ -703,7 +725,7 @@ def reconcile(args, root, path, before, binding, entry=None):
                 binding.setdefault("pending", {}).update(approved)
             saved = encode(binding)
             if saved != before:
-                write(path, saved, before)
+                write(path, saved, before, private=True)
     except BaseException:
         for key in reversed(written):
             write(document(root, paths[key], True), old.get(key), incoming[key])
@@ -730,8 +752,10 @@ def main(prog=None):
     parser = argparse.ArgumentParser(prog=prog, description=WARNING)
     parser.add_argument("--config", default=os.environ.get("ENGINEERING_KNOWLEDGE_CONFIG", DEFAULT))
     commands = parser.add_subparsers(dest="command", required=True)
-    login = commands.add_parser("login", help="登录云端，首次注册需团队邀请码，不上传笔记")
-    login.add_argument("--token", action="store_true", help="使用本人提供的令牌，不自动注册")
+    login = commands.add_parser("login", help="复用云端身份，首次免邀请码注册个人账号，不上传笔记", allow_abbrev=False)
+    identity = login.add_mutually_exclusive_group()
+    identity.add_argument("--token", action="store_true", help="使用本人提供的令牌，不自动注册")
+    identity.add_argument("--invite", action="store_true", help="隐藏输入团队邀请码，加入团队或首次注册为团队成员")
     login.add_argument("--no-browser", action="store_true", help="仅注册或验证身份，不打开浏览器")
     profile = commands.add_parser("profile", help="更新本人的云端显示名称")
     profile.add_argument("--name", required=True)
@@ -855,7 +879,7 @@ def main(prog=None):
         binding = {"root": str(root), "include": args.include, "attachments": args.attachments,
                    "directories": directories, "tracked": {}, "enabled": False}
         if args.command == "init":
-            binding.update(server=CLOUD, username="确认后凭团队邀请码注册普通账号", userId=None)
+            binding.update(server=CLOUD, username="确认后免邀请码注册个人账号", userId=None)
             if LOGIN.exists() or LOGIN.is_symlink():
                 auth, user = cloud_account(config)
                 binding.update(auth, username=user["username"])
@@ -880,7 +904,7 @@ def main(prog=None):
         binding.update(server=args.server, username=args.username, token=token)
         binding["userId"] = check_account(binding)
         require(not path.with_name("binding.lock").exists(), "正在处理邀请，请先核实绑定状态")
-        write(path, encode(binding), None)
+        write(path, encode(binding), None, private=True)
     elif args.command == "status" and not path.exists():
         return {"status": "未绑定"}
     else:
@@ -901,7 +925,7 @@ def main(prog=None):
         require(binding["enabled"], binding.get("paused", "尚未确认原文同步，请用 sync.py preview 核对"))
         return retry_pending(root, path, before, binding)
     if args.command == "unbind":
-        write(path, None, before)
+        write(path, None, before, private=True)
         return {"status": "已解除本地同步绑定。云端登录身份仍保留，如需撤销令牌请联系站点管理者"}
     if args.command == "preview":
         print(WARNING, file=sys.stderr)

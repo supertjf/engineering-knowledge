@@ -19,8 +19,11 @@ SOURCES = {
     "gemini": [GEMINI / "tmp"],
     "workbuddy": [HOME / ".workbuddy/projects", HOME / ".workbuddy-ai/projects"],
 }
-INJECTED = ("# AGENTS.md instructions", "<environment_context>", "<permissions instructions>",
-            "<system-reminder>", "<command-name>", "<local-command-stdout>")
+INJECTED = re.compile(
+    r"# AGENTS\.md instructions[^\n]*\s*<INSTRUCTIONS>.*?</INSTRUCTIONS>"
+    r"|<skill>\s*<name>[^<]*</name>\s*<path>[^<]*</path>.*?</skill>"
+    r"|<(?P<tag>environment_context|permissions instructions|system-reminder|command-name|"
+    r"local-command-stdout|context_checkpoint)>.*?</(?P=tag)>", re.S)
 EXCLUDE = re.compile(r"不记录本次|本次不记录|不要(?:记录|保存|沉淀)(?:本次|这次|本轮|这段)|禁止记录|do not record this", re.I)
 
 
@@ -32,36 +35,44 @@ def selection(data, entry):
     return names
 
 
-def records(path):
-    with path.open(encoding="utf-8-sig") as f:
+def records(path, start):
+    with path.open("rb") as f:
         if path.suffix == ".json":
             items = json.load(f)["messages"]
             require(isinstance(items, list), "会话格式无效")
-            yield from items
+            yield from enumerate(items[start:], start)
         else:
+            f.seek(start)
             for line in f:
                 if line.strip():
-                    yield json.loads(line)
+                    yield start, json.loads(line)
+                start += len(line)
 
 
-def messages(name, path, since=None):
-    output, events = [], []
-    for item in records(path):
+def clean_user(text):
+    while block := INJECTED.match(text.lstrip()):
+        text = text.lstrip()[block.end():]
+    return text
+
+
+def transcript(name, path, start):
+    for pos, item in records(path, start):
         if not isinstance(item, dict):
             continue
         kind = item.get("type")
+        event = name == "codex" and kind == "event_msg"
         if name == "codex":
             if kind not in ("response_item", "event_msg"):
                 continue
             data = item["payload"]
-            if kind == "event_msg":
+            if data.get("phase") == "commentary":
+                continue
+            if event:
                 role = {"user_message": "user", "agent_message": "assistant"}.get(data.get("type"))
-                if role and data.get("phase") != "commentary":
-                    events.append((role, data.get("message"), item.get("timestamp")))
+            elif data.get("type") == "message":
+                role = data.get("role")
+            else:
                 continue
-            if data.get("type") != "message" or data.get("phase") == "commentary":
-                continue
-            role = data.get("role")
         elif name == "claude":
             if kind not in ("user", "assistant") or item.get("isMeta"):
                 continue
@@ -77,46 +88,68 @@ def messages(name, path, since=None):
             role = data.get("role")
         if role not in ("user", "assistant"):
             continue
-        content = data.get("content")
+        content = data.get("message" if event else "content")
         if isinstance(content, list):
-            content = "\n".join(part["text"] for part in content if isinstance(part, dict)
+            content = "\n".join(clean_user(part["text"]) if role == "user" else part["text"]
+                                for part in content if isinstance(part, dict)
                                 and part.get("type") in (None, "text", "input_text", "output_text")
-                                and not part.get("thought") and isinstance(part.get("text"), str)
-                                and not part["text"].lstrip().startswith(INJECTED))
-        if isinstance(content, str) and content.strip():
-            output.append((role, content, item.get("timestamp")))
-    turns, recent = [], []
-    if events and {row[0] for row in events} > {row[0] for row in output}:
-        output = events
-    for role, text, timestamp in output:
-        if not isinstance(text, str):
+                                and not part.get("thought") and isinstance(part.get("text"), str))
+        if not isinstance(content, str):
             continue
-        text = text.strip()
-        if not text or text.startswith(INJECTED):
+        text = content.strip()
+        if role == "user":
+            text = clean_user(text).strip()
+            if name == "codex" and text.startswith("Another language model started to solve this problem and produced a summary"):
+                text = text.partition("## My request:")[2].strip()
+        elif name == "codex" and re.fullmatch(r"::browser-complete\{[^\n]*\}", text):
+            continue
+        if text:
+            yield event, pos, role, text, item.get("timestamp")
+
+
+def messages(name, path, cursor):
+    if cursor:
+        return cursor["event"], transcript(name, path, cursor["pos"])
+    output, events = [], []
+    for row in transcript(name, path, 0):
+        event, _, role, text, _ = row
+        if role == "user" and EXCLUDE.search(text):
+            return False, None
+        (events if event else output).append(row)
+    use_events = bool(events) and {row[2] for row in events} > {row[2] for row in output}
+    rows = events if use_events else output
+    require(any(row[2] == "user" for row in rows), "没有可提炼的用户消息")
+    return use_events, rows
+
+
+def turns(rows, use_events, since):
+    turn, recent = [], False
+    for event, pos, role, text, timestamp in rows:
+        if event != use_events:
             continue
         if role == "user":
-            if EXCLUDE.search(text):
-                return None
-            turns.append([text])
-            recent.append(False)
-        elif turns:
-            turns[-1].append(text)
-        if since is not None and turns:
+            if turn and recent:
+                yield turn
+            turn, recent = [pos, text], since is None
+        elif turn:
+            turn.append(text)
+        if turn and not recent:
             if isinstance(timestamp, str) and timestamp:
                 timestamp = (int(timestamp) if timestamp.isdigit() else
                              datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp())
             if isinstance(timestamp, (int, float)) and timestamp > 10**12:
                 timestamp /= 1000
             if not timestamp or timestamp >= since:
-                recent[-1] = True
-    require(turns, "没有可提炼的用户消息")
-    return turns if since is None else [turn for turn, keep in zip(turns, recent) if keep]
+                recent = True
+    if turn and recent:
+        yield turn
 
 
 def inventory(names, files, since=None):
     counts, pending = {}, []
+    current = os.environ.get("CODEX_THREAD_ID")
     for name in names:
-        info = {"files": 0, "pending": 0, "unavailable": 0, "errors": 0}
+        info = {"files": 0, "pending": 0, "active": 0, "unavailable": 0, "errors": 0}
         counts[name] = info
         for root in SOURCES[name]:
             if not root.is_absolute() or not root.is_dir() or root.is_symlink() or root.parent.is_symlink():
@@ -149,6 +182,9 @@ def inventory(names, files, since=None):
                     stamp = [st.st_size, st.st_mtime_ns]
                     info["files"] += 1
                     if files.get(key) != stamp and (since is None or st.st_mtime >= since):
+                        if name == "codex" and current and (path.stem == current or path.stem.endswith("-" + current)):
+                            info["active"] += 1
+                            continue
                         info["pending"] += 1
                         pending.append((name, path, key, stamp))
     return counts, pending
@@ -204,24 +240,28 @@ def main(prog):
     page = 1
     size = skipped = duplicates = 0
     full = False
+    resume = progress.pop("resume", None) if not args.daily else None
     for name, path, key, stamp in pending:
         if not args.daily and (len(completed) >= 25 or size >= 12000):
             break
         try:
-            turns = messages(name, path, since)
+            cursor = resume if resume and resume["key"] == key and resume["stamp"] == stamp else None
+            event, rows = messages(name, path, cursor)
             st = path.stat()
             require([st.st_size, st.st_mtime_ns] == stamp, "文件更新中")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             counts[name]["errors"] += 1
             continue
-        if turns is None:
+        if rows is None:
             skipped += 1
-        for turn in turns or []:
-            question = mask(turn[0])
-            answer = mask("\n".join(turn[1:]))
+        start = cursor["offset"] if cursor else 0
+        for pos, prompt, *answers in turns(rows or [], event, since):
+            question = mask(prompt)
+            answer = mask("\n".join(answers))
             text = question + ("\n\n回答\n" + answer if answer else "")
+            text = re.sub(r"(?m)^[ \t]*`?[A-Za-z0-9_-]{43}`?[ \t]*(?=\r?$)", "***", text)
             turn_id = sha(question.encode())
-            for offset in range(0, len(text), 3000):
+            for offset in range(start, len(text), 3000):
                 fragment = text[offset:offset + 3000]
                 digest = sha(encode([turn_id, offset, fragment]))
                 if digest in seen:
@@ -233,14 +273,20 @@ def main(prog):
                         batch, size = [], 0
                     else:
                         full = True
+                        if not args.daily:
+                            progress["resume"] = {"key": key, "stamp": stamp, "pos": pos, "event": event, "offset": offset}
                         break
                 batch.append({"source": name, "session": key[:16], "turn": turn_id[:16],
                               "part": offset // 3000 + 1,
                               "text": fragment})
                 size += len(fragment)
                 seen.add(digest)
+            start = 0
             if full:
                 break
+        if cursor:
+            st = path.stat()
+            require([st.st_size, st.st_mtime_ns] == stamp, "续扫文件已更新，请重新读取")
         if full:
             break
         progress["files"][key] = stamp
@@ -250,7 +296,7 @@ def main(prog):
         require(page == (args.page or 1), "本次复盘没有该页，请重新核实范围")
         return dict(report, items=batch, next_page=page + 1 if full else None,
                     since=datetime.fromtimestamp(since).astimezone().isoformat(), started=now.isoformat())
-    digest = sha(encode([sha(before), sha(prior), completed, batch])) if completed or batch else None
+    digest = sha(encode([sha(before), sha(prior), completed, batch, progress.get("resume")])) if completed or batch else None
     if not args.ack:
         return dict(report, batch=digest, items=batch)
     require(digest and args.ack == digest and read(config) == before, "历史来源、批次或进度已变化，请重新读取")
@@ -261,7 +307,7 @@ def main(prog):
 
 def cli(prog="ek history"):
     try:
-        print(encode(main(prog)).decode(), end="")
+        print(json.dumps(main(prog), ensure_ascii=False, separators=(",", ":")))
     except (ValueError, OSError, KeyError, TypeError) as exc:
         sys.exit(f"历史提炼未完成。{exc}")
 

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from handbook import SKILL, encode, read, require, sha, write
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 STATE = Path.home() / ".local/state/engineering-knowledge" / ("updates-" + sha(os.fsencode(SKILL))[:16] + ".json")
 LIMIT = 2 * 1024 * 1024
 CHECK_ERRORS = (OSError, ValueError, http.client.HTTPException, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error)
