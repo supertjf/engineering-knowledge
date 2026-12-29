@@ -1,4 +1,5 @@
 import argparse
+import http.client
 import json
 import os
 import re
@@ -194,7 +195,7 @@ def doctor(config):
     return result
 
 
-def main(prog=None):
+def main(prog=None, *, login=None):
     parser = argparse.ArgumentParser(prog=prog, description="预览本机初始化，确认后仅补齐选中的配置", allow_abbrev=False)
     parser.add_argument("--config", default=os.environ.get("ENGINEERING_KNOWLEDGE_CONFIG", DEFAULT))
     parser.add_argument("--vault", help="已有库或新建库的绝对路径")
@@ -231,6 +232,8 @@ def main(prog=None):
             "请选择独立的配置路径")
     require(args.vault or not (args.create or args.root or args.entry), "新配置请同时指定 --vault")
     require(not (args.vault and config.exists()), "已有配置请省略手册参数，换库请指定独立配置")
+    if login is not None:
+        _, user = sync.cloud_account(config, manual=login.token, register=True, invite=login.invite)
     actions = []
     plan = {"config": str(config), "python": sys.executable, "cli_script": str(EK),
             "saved_login": sync.LOGIN.is_file(), "sync": "未绑定", "actions": actions,
@@ -313,9 +316,10 @@ def main(prog=None):
             if args.create:
                 checks["template"] = sha(read(SKILL / "assets/handbook-template.md"))
         binding = state / "sync.json"
-        if binding.exists():
+        if binding.exists() or binding.is_symlink():
             _, account = sync.bound(root, binding)
-            plan["sync"] = {"enabled": account["enabled"], "paused": bool(account.get("paused")),
+            plan["sync"] = {"server": account["server"], "username": account["username"], "include": account["include"],
+                            "enabled": account["enabled"], "paused": bool(account.get("paused")),
                             "pending": len(account.get("pending", {}))}
     else:
         if args.check_collect:
@@ -400,6 +404,14 @@ def main(prog=None):
     if args.confirm is None:
         if actions:
             plan["digest"] = digest
+        if login is not None:
+            plan["account"] = {"username": user["username"], "team": user.get("team")}
+            if "entry" not in plan:
+                plan["next"] = "choose_directory"
+            elif actions:
+                plan["next"] = "confirm_setup"
+            else:
+                plan["next"] = "collect_history" if plan["history_sources"] else "collect_current"
         return plan
     require(actions and args.confirm == digest, "本机配置或选择已变化，请重新预览")
     if args.vault:
@@ -449,15 +461,17 @@ def main(prog=None):
         require(result.returncode == 0 and mcp_status(codex, command) == "已注册", "请核实 Codex MCP 注册结果")
         plan["mcp"] = "已注册"
     plan["applied"] = True
+    if args.vault or args.history:
+        plan["next"] = "collect_history" if plan["history_sources"] else "collect_current"
     return plan
 
 
-def cli(prog=None):
+def cli(prog=None, *, login=None):
     try:
-        print(encode(main(prog)).decode(), end="")
+        print(encode(main(prog, login=login)).decode(), end="")
     except subprocess.TimeoutExpired:
         sys.exit("Codex CLI 超时，请核实当前配置后再继续")
-    except (ValueError, OSError, KeyError, TypeError) as exc:
+    except (ValueError, OSError, KeyError, TypeError, http.client.HTTPException) as exc:
         sys.exit(f"初始化未完成，请重新检查当前状态。{exc}")
 
 

@@ -78,6 +78,7 @@ def main():
         prog="ek", description="工程知识管理", allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例
+  ek init                                注册或登录并列出手册目录，随后由 Skill 引导沉淀
   ek setup                               预览本地手册和可选配置
   ek setup --daily                       预览每天本地 17:30 的复盘任务，可指定 HH:MM 或 off
   ek history                             查看已选工具的历史会话增量，不显示正文
@@ -93,7 +94,7 @@ def main():
   ek login --token                       隐藏输入已有令牌
   ek status --remote                     核对本地与云端状态
   ek search "发布验收" --scope public    云端检索，默认 3 条，支持 --limit 和 --verbose
-  ek sync-init                           预览首次云端同步，兼容旧命令 ek init
+  ek sync-init                           沉淀后预览首次云端同步清单
   ek sync                                预览双向同步
   ek pull                                预览拉取
   ek restore --version 2                 预览恢复到指定版本
@@ -115,8 +116,8 @@ def main():
     if not args.command:
         parser.print_help()
         return
-    if "--token" in args.args and args.command != "login":
-        parser.error("--token 仅适用于 ek login，令牌需在提示后隐藏输入")
+    if "--token" in args.args and args.command not in ("login", "init"):
+        parser.error("--token 仅适用于 ek init 和 ek login，令牌需在提示后隐藏输入")
     if args.command == "check-update":
         import sync
         import updates
@@ -140,9 +141,22 @@ def main():
             parser.error("请使用绝对路径或 ~/ 路径")
         print(setup.encode(setup.doctor(config)).decode(), end="")
         return
-    if args.command == "login" and any(arg not in ("--token", "--invite", "--no-browser", "-h", "--help") for arg in args.args):
+    if args.command == "init" and any(arg.split("=")[0] in ("--include", "--attachments", "--confirm") for arg in args.args):
+        args.command = "sync-init"
+    if args.command in ("init", "login") and any(arg not in ("--token", "--invite", "--no-browser", "-h", "--help") for arg in args.args):
         parser.error("登录参数仅支持 --token、--invite 和 --no-browser，令牌或邀请码需在提示后隐藏输入")
     forwarded = ["--config", args.config] if args.config is not None else []
+    if args.command == "init":
+        import setup
+        command = argparse.ArgumentParser(prog="ek init", allow_abbrev=False,
+                                          description="复用登录或免邀请码注册，列出手册目录。选好目录后用 ek setup 配置，不开启同步")
+        identity = command.add_mutually_exclusive_group()
+        identity.add_argument("--token", action="store_true", help="隐藏输入已有令牌，不创建新账号")
+        identity.add_argument("--invite", action="store_true", help="隐藏输入邀请码并加入团队")
+        command.add_argument("--no-browser", action="store_true", help="仅登录 CLI（默认）")
+        login = command.parse_args(args.args)
+        sys.argv[1:] = forwarded
+        return setup.cli("ek setup", login=login)
     if args.command == "local":
         import handbook as tool
         prog = "ek local"

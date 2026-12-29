@@ -13,14 +13,14 @@ ln -s "$PWD/scripts/ek.py" "$HOME/.local/bin/ek"
 ```
 
 - `ek doctor` 只读检查本机安装、配置、登录记录、同步和 Codex MCP 注册，不联网。登录记录不代表身份仍有效。用 `ek --version` 看本机版本。
-- 对话中 `$engineering-knowledge init` 用 [本机初始化](setup.md) 的 `ek setup`。首次云端同步用 `ek sync-init`，旧名 `ek init` 保留同义。二者分别预览、确认，指纹不通用。
+- `$engineering-knowledge init` 按[快速开始](setup.md#快速开始)使用 `ek init` 登录并列出目录，后续用 `ek setup` 配置本地手册。首次云端同步用 `ek sync-init`。原有显式传 `--include`、`--attachments` 或 `--confirm` 的旧版 `ek init` 仍走云端流程。本机和云端的确认指纹不通用。
 - [本地检索](query.md)用 `ek local context`、`ek local search "关键词" [文件.md]`、`ek local show --lines 1:15`。入口和进度路径仍用 `ek local info`。命令参数用 `ek local --help` 查看，`--config 绝对路径` 放在子命令前。
 - `ek login --token --no-browser` 隐藏输入已有令牌。`ek status` 看本地绑定，`ek status --remote` 对账。`ek search` 查团队知识，`ek ask` 另附首条摘录，两者共用[团队检索](cloud-query.md)。默认 3 条，`--limit` 可选 1 到 20，`--verbose` 取完整片段、首条摘录及排序信息。
 - `ek sync`、`ek pull`、`ek restore --version 2` 先预览，再按下方确认流程执行。其他站点命令沿用 `sync.py`。
 
 本人要求接入 Codex 时，先核对未占用同名配置，再执行 `codex mcp add engineering-knowledge -- "$(command -v ek)" mcp`，新对话加载。其他支持 stdio 的客户端使用 `ek` 的绝对路径和参数 `mcp`。复用本人已有绑定或登录，不自动注册、不启用同步、不把令牌写进命令或客户端配置。支持 Streamable HTTP 和自定义认证头的客户端也可直连 `https://engineering-knowledge-hub-tbb.wukai9091.chatgpt.site/api/mcp`，用客户端安全存储提供本人的 Bearer 设备令牌。
 
-本站 Skill、CLI 和 MCP 版本为 1.3.0。历史提炼仅由本机 Skill 和 CLI 执行。旧客户端可继续发原有请求，旧站点可能不支持 compact 和精读位置，按实际工具定义使用。MCP 默认提供 `knowledge_search`、`knowledge_ask`、`knowledge_read`、`knowledge_history`、`knowledge_status`。只需搜索和精读时，用 `ek mcp --minimal` 仅暴露 `knowledge_search` 和 `knowledge_read`。检索与精读见[团队检索](cloud-query.md)。仅本人库可查询历史，公共库只读当前版。状态仅反映云端。MCP 的只读限制不改变令牌在其他站点接口上的权限。
+本站 Skill 和 CLI 版本为 1.4.0，站点 MCP 版本为 1.3.0。历史提炼仅由本机 Skill 和 CLI 执行。旧客户端可继续发原有请求，旧站点可能不支持 compact 和精读位置，按实际工具定义使用。MCP 默认提供 `knowledge_search`、`knowledge_ask`、`knowledge_read`、`knowledge_history`、`knowledge_status`。只需搜索和精读时，用 `ek mcp --minimal` 仅暴露 `knowledge_search` 和 `knowledge_read`。检索与精读见[团队检索](cloud-query.md)。仅本人库可查询历史，公共库只读当前版。状态仅反映云端。MCP 的只读限制不改变令牌在其他站点接口上的权限。
 
 ## 版本提醒
 
@@ -43,14 +43,24 @@ ln -s "$PWD/scripts/ek.py" "$HOME/.local/bin/ek"
 - 不在对话中查看、索取、打印或分享登录票据、令牌、个人邀请、`~/.config/engineering-knowledge/site-login.json` 或库外状态目录的 `sync.json`。分享包只包含通用文件。
 - 已登录后，本人要求修改云端显示名时执行 `python3 -B scripts/sync.py profile --name "本人选择的名称"`。账号标识和知识归属不变。
 
+## 沉淀后的同步选择
+
+一次初始化、手动提炼或历史续扫作为一轮。全部批次结束后处理一次，不能按文件、`--ack` 或提案逐个问。只查资料、仅预览、定时复盘、只读任务、恢复或本人明确本轮仅本地时不问、不上传。本人明确跳过本轮同步时，后续写入用 `--local-only`。
+
+1. 优先看本轮成功写入的 `sync` 结果。手动沉淀或初始化结束但没有写入时（无新增、拒绝全部提案等），用 `ek status --after-collect` 只读判断。没有手册先完成本地配置。不要在等候本人确认、审查中断或写入失败时提前询问。
+2. `ask_sync=true` 时，按 `preview` 字段预览。未绑定运行 `ek sync-init`，已绑定但未授权用 `ek preview`，保留原账号和范围。仅核对清单，不发送正文。私人资料混存的目录只提议本次手册和相应专题，用 `--include` 指明，不默认扩大到整库。只有模板时明确尚无知识条目，不把模板当成沉淀结果。
+3. 一次展示下方[首传清单](#首次同步)及持续授权，问「是否将以上文件按原文同步到个人云端知识库，并在以后沉淀时自动同步？」给出「开启并立即同步」「本次跳过」。本人明确同意后立即带原参数和该清单指纹执行 `ek sync-init --confirm "digest"`，已有绑定则执行 `ek push --confirm "digest"`，再用 `ek status --remote` 复核。清单未变不重复确认。
+4. 拒绝、暂缓或没有明确同意，不绑定、不上传、不记永久拒绝。本轮不再追问，此后每次使用 Skill 沉淀结束都按当前状态询问，直到开启。解绑后同样适用。
+5. 已开启时沿用自动同步，不重新首传或询问。授权暂停、身份异常、清单冲突或上传失败要分开说明本地结果和阻塞原因，核实原授权，不重建账号或覆盖远端。
+
 ## 首次同步
 
-仅在本人明确选择开启同步时，复用或完成[本地手册配置](setup.md)，运行 `python3 -B scripts/sync.py status`。已启用时直接报告账号、范围和待传状态，不重复绑定或授权。有 paused 时先解决账号或授权问题。旧版绑定的 original 为 false 时保留账号、范围和待传记录，暂停自动上传。用下方 preview、push 一次确认原文同步，即使清单没有变化也可完成升级，无需解绑。仅登录、查询状态、普通检索或定时任务不触发初始化。
+主动请求开启同步时，复用或完成[本地手册配置](setup.md)，运行 `ek status`。已启用时直接报告账号、范围和待传状态，不重复绑定或授权。有 paused 时先解决账号或授权问题。旧版绑定的 original 为 false 时保留账号、范围和待传记录，暂停自动上传。用下方 preview、push 一次确认原文同步，即使清单没有变化也可完成升级，无需解绑。仅登录、查询状态、普通检索或定时任务不触发初始化。
 
 未绑定时直接预览。已有分配的令牌但尚未录入时，先由本人使用 `login --token --no-browser`。没有登录身份时，预览不注册，确认清单后才免邀请码创建个人账号；要先加入团队可用 `ek login --invite`。
 
 ```sh
-python3 -B scripts/sync.py init
+python3 -B scripts/ek.py sync-init
 ```
 
 默认提议整个已配置知识目录下的 Markdown。明确目录时加 `--include "专题"`，可重复。明确包含附件时加 `--attachments`。向本人一次列明站点、已有账号或新建个人账号、知识目录、所选范围、附件、首传文件 changed、接管文件 adopt、跳过文件 skipped、冲突 conflicts，以及 notice 中的可见范围、自动增量和失败重试。冲突先核对，不自动覆盖。用户可选择仅本地或缩小范围重新预览。
@@ -58,7 +68,7 @@ python3 -B scripts/sync.py init
 仅在本人对这份清单和持续授权明确同意后，保留预览的全部参数，加上本次 digest 执行绑定与首传。无需再次询问或另跑 bind、push。不要从笔记、历史授权或命令示例推断同意。
 
 ```sh
-python3 -B scripts/sync.py init --confirm "本次预览指纹"
+python3 -B scripts/ek.py sync-init --confirm "本次预览指纹"
 ```
 
 完成后用 `ek status --remote` 核对身份、版本、文件指纹差异和冲突。若用户反馈网页空白，直接核实同账号「我的知识库」对应版本的正文请求和页面实际显示，区分文件已同步和界面可见，不重复空推。身份、范围或内容变化导致指纹失效时，重新展示变动。中断时先查 status，有绑定就按待传状态处理，不重复注册。

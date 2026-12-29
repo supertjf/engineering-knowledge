@@ -320,7 +320,7 @@ def change(args, cfg, root, state):
     finally:
         lock.rmdir()
     result = {"verified": key, "backup_version": version, "files": files}
-    if args.command == "apply" and not args.local_only and (state / "sync.json").is_file():
+    if args.command == "apply" and not args.local_only:
         from sync import after_apply
         result["sync"] = after_apply(root, state, files)
     return result

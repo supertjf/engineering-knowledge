@@ -480,12 +480,24 @@ def retry_pending(root, path, before, binding):
         return {"status": str(error) + "，已暂停自动同步", "skipped": []}
 
 
+def sync_offer(binding):
+    if binding is not None:
+        if binding.get("paused"):
+            return {"ask_sync": False, "paused": True, "status": binding["paused"]}
+        if binding["enabled"] is True:
+            return {"ask_sync": False, "enabled": True}
+    return {"ask_sync": True, "enabled": False, "preview": "sync-init" if binding is None else "preview",
+            "status": "尚未开启云端同步。沉淀结束后展示清单，询问是否立即上传并开启后续自动同步。本次跳过，下次沉淀再问。"}
+
+
 def after_apply(root, state, files):
     path = state / "sync.json"
+    if not os.path.lexists(path):
+        return sync_offer(None)
     try:
         before, binding = bound(root, path)
-        if not binding["enabled"]:
-            return {"status": binding.get("paused", "尚未确认原文同步，请用 sync.py preview 核对")}
+        if binding.get("paused") or binding["enabled"] is not True:
+            return sync_offer(binding)
         pending = binding.setdefault("pending", {})
         skipped = []
         for name, item in files.items():
@@ -771,7 +783,9 @@ def main(prog=None):
         command.add_argument("--include", action="append", required=command is not init)
         command.add_argument("--attachments", action="store_true", help="同时授权范围内的图片和 PDF")
     status = commands.add_parser("status")
-    status.add_argument("--remote", action="store_true", help="核对本地与本人云端的文件清单和版本")
+    mode = status.add_mutually_exclusive_group()
+    mode.add_argument("--remote", action="store_true", help="核对本地与本人云端的文件清单和版本")
+    mode.add_argument("--after-collect", action="store_true", help="沉淀结束后仅按本机授权状态判断是否询问同步")
     status.set_defaults(file=None)
     for mode in ("sync", "pull", "restore"):
         command = commands.add_parser(mode)
@@ -905,11 +919,13 @@ def main(prog=None):
         binding["userId"] = check_account(binding)
         require(not path.with_name("binding.lock").exists(), "正在处理邀请，请先核实绑定状态")
         write(path, encode(binding), None, private=True)
-    elif args.command == "status" and not path.exists():
-        return {"status": "未绑定"}
+    elif args.command == "status" and not os.path.lexists(path):
+        return sync_offer(None) if getattr(args, "after_collect", False) else {"status": "未绑定"}
     else:
         before, binding = bound(root, path)
     if args.command in ("bind", "status"):
+        if getattr(args, "after_collect", False):
+            return sync_offer(binding)
         result = {k: binding[k] for k in ("server", "username", "include", "attachments", "enabled")}
         result["original"] = binding.get("original") is True
         result["pending"] = sorted(binding.get("pending", {}))
