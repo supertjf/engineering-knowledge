@@ -29,7 +29,7 @@ LOGIN = Path.home() / ".config/engineering-knowledge/site-login.json"
 ATTACHMENTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"}
 EXCLUDED = {"backup", "backups", "node_modules", "dist", "build", "vendor", "src", "scripts", "logs", "备份", "聊天"}
 WARNING = ("授权范围内的笔记按原文同步，不脱敏、不按内容或敏感词筛选。账号、验证码等原文会保留在云端历史中。"
-           "本站个人库仅本人可见，提交共享的文档可由管理员审核。自建站点按其权限规则处理。"
+           "无论是否加入团队，本站超级管理员都能在网页端查看、检索和下载已同步的个人库及历史版本。自建站点按其权限规则处理。"
            "确认后同步本次清单，后续 apply 自动同步完整变更文件和已托管删除，失败项在下次 apply 时重试。")
 
 

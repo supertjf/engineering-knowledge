@@ -20,7 +20,7 @@ ln -s "$PWD/scripts/ek.py" "$HOME/.local/bin/ek"
 
 本人要求接入 Codex 时，先核对未占用同名配置，再执行 `codex mcp add engineering-knowledge -- "$(command -v ek)" mcp`，新对话加载。其他支持 stdio 的客户端使用 `ek` 的绝对路径和参数 `mcp`。复用本人已有绑定或登录，不自动注册、不启用同步、不把令牌写进命令或客户端配置。支持 Streamable HTTP 和自定义认证头的客户端也可直连 `https://engineering-knowledge-hub-tbb.wukai9091.chatgpt.site/api/mcp`，用客户端安全存储提供本人的 Bearer 设备令牌。
 
-本站 Skill 和 CLI 版本为 1.4.0，站点 MCP 版本为 1.3.0。历史提炼仅由本机 Skill 和 CLI 执行。旧客户端可继续发原有请求，旧站点可能不支持 compact 和精读位置，按实际工具定义使用。MCP 默认提供 `knowledge_search`、`knowledge_ask`、`knowledge_read`、`knowledge_history`、`knowledge_status`。只需搜索和精读时，用 `ek mcp --minimal` 仅暴露 `knowledge_search` 和 `knowledge_read`。检索与精读见[团队检索](cloud-query.md)。仅本人库可查询历史，公共库只读当前版。状态仅反映云端。MCP 的只读限制不改变令牌在其他站点接口上的权限。
+本站 Skill 和 CLI 版本为 1.4.1，站点 MCP 版本为 1.3.0。历史提炼仅由本机 Skill 和 CLI 执行。旧客户端可继续发原有请求，旧站点可能不支持 compact 和精读位置，按实际工具定义使用。MCP 默认提供 `knowledge_search`、`knowledge_ask`、`knowledge_read`、`knowledge_history`、`knowledge_status`。只需搜索和精读时，用 `ek mcp --minimal` 仅暴露 `knowledge_search` 和 `knowledge_read`。检索与精读见[团队检索](cloud-query.md)。仅本人库可查询历史，公共库只读当前版。状态仅反映云端。MCP 的只读限制不改变令牌在其他站点接口上的权限。
 
 ## 版本提醒
 
@@ -73,7 +73,7 @@ python3 -B scripts/ek.py sync-init --confirm "本次预览指纹"
 
 完成后用 `ek status --remote` 核对身份、版本、文件指纹差异和冲突。若用户反馈网页空白，直接核实同账号「我的知识库」对应版本的正文请求和页面实际显示，区分文件已同步和界面可见，不重复空推。身份、范围或内容变化导致指纹失效时，重新展示变动。中断时先查 status，有绑定就按待传状态处理，不重复注册。
 
-**本站个人库及历史版本仅本人可见。管理员仅可审核本人提交共享的指定版本文档，发布后团队成员可见。自建站点另按实际权限核实。** 不扫描敏感词或脱敏，笔记中的账号、密码、验证码等会随文件一起上传。首次授权或升级前向本人说明这一点。文件名中的敏感词也不影响同步。不要在对话或日志中展示凭据。
+**无论是否加入团队，本站超级管理员都能在网页端查看、检索和下载已同步的个人库及历史版本。普通管理员可审核你提交共享的指定版本文档，发布后团队成员可见。自建站点另按实际权限核实。** 不扫描敏感词或脱敏，笔记中的账号、密码、验证码等会随文件一起上传。首次授权或升级前向本人说明这一点。文件名中的敏感词也不影响同步。不要在对话或日志中展示凭据。
 
 反复指定 `--include` 可选择多个相对路径，只有本人选择整个已配置知识目录时才用 `--include .`。默认只选 Markdown。本人选择附件时加 `--attachments`，将范围内的 PNG、JPEG、GIF、WebP、PDF 一并纳入。限制为每文件 10 MiB、每库最多 50 MiB 和 2000 个文件，实际配额由站点配置，云端单次请求含编码不超过 16 MiB。授权范围以外的文件、隐藏文件、符号链接、常见备份和代码目录不参与同步。
 

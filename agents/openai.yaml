@@ -1,4 +1,4 @@
 interface:
   display_name: "工程知识管理"
   short_description: "检索和沉淀跨项目工程知识，审查变更并按确认条目维护手册"
-  default_prompt: "使用 $engineering-knowledge init 登录并选择手册目录，开始提炼知识，完成后询问我是否开启云端同步。"
+  default_prompt: "请用 $engineering-knowledge 展示首次使用引导，已配置手册时列出常用指令。"
