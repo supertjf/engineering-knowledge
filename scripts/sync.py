@@ -18,7 +18,7 @@ from time import monotonic
 from urllib.parse import urlencode, urlsplit
 
 sys.dont_write_bytecode = True
-from handbook import DEFAULT, SKILL, absolute, document, encode, load, mask_results, read, require, settings, sha, write
+from handbook import DEFAULT, SKILL, absolute, document, encode, load, mask, mask_results, read, require, settings, sha, write
 
 LIMIT = 10 * 1024 * 1024
 CLOUD = "https://engineering-knowledge-hub-tbb.wukai9091.chatgpt.site"
@@ -94,9 +94,19 @@ def request(binding, route, payload=None, archive=False, method=None, raw=False)
             response = conn.getresponse()
         if route == "invitations/redeem":
             require(response.status != 403, "邀请无效、已使用、已过期或已被撤销")
-        if route == "register":
-            require(response.status not in (400, 403, 409), "请核对邀请码、注册开关和人数限制" if "invite" in payload
-                    else "个人注册未开放或人数已满，请联系站点管理员")
+        if route == "register" and not 200 <= response.status < 300:
+            reason = "尝试次数过多，请稍后重试" if response.status == 429 else "未收到可识别的站点错误详情"
+            if response.getheader("Content-Type", "").split(";")[0].strip().lower() == "application/json":
+                try:
+                    result = json.loads(response.read(4096))
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    result = None
+                detail = result.get("error") if isinstance(result, dict) else None
+                if isinstance(detail, str) and detail.strip() and detail.isprintable() and "<" not in detail:
+                    if "invite" in payload:
+                        detail = detail.replace(payload["invite"], "***")
+                    reason = re.sub(r"[A-Za-z0-9_-]{43,}", "***", mask(detail.strip()))[:200]
+            raise ValueError(f"注册失败（HTTP {response.status}）。{reason}")
         if route == "join":
             require(response.status not in (400, 403, 409), "邀请码不可用、人数已满或账号已加入团队")
         if response.status == 403 and (route.startswith("libraries/public") or route.startswith("search?")):
